@@ -98,7 +98,7 @@ class Storage:
             return False
 
     def update_order(self, order_id: str, **fields: Any) -> None:
-        allowed = {"state", "stage", "note", "release_json"}
+        allowed = {"state", "stage", "note", "release_json", "product_id"}
         keys = [k for k in fields if k in allowed]
         if not keys:
             return
@@ -275,3 +275,33 @@ class Storage:
             (product_id,),
         ).fetchall()
         return [r["version"] for r in rows]
+
+    # ---------- stage_runs (ledger) ----------
+    def stage_run_start(self, run_id: str, product_id: str, stage: str) -> int:
+        """Insert an open stage_run row. Returns its id."""
+        cur = self.conn.execute(
+            """INSERT INTO stage_runs
+               (run_id, product_id, stage, started_at)
+               VALUES (?, ?, ?, ?)""",
+            (run_id, product_id, stage, now_iso()),
+        )
+        return cur.lastrowid
+
+    def stage_run_end(
+        self, stage_run_id: int, *, outcome: str, **fields: Any
+    ) -> None:
+        """Close a stage_run row with ended_at + outcome + optional fields."""
+        allowed = {
+            "tokens_in", "tokens_out", "cost_usd", "commit_sha",
+            "model", "coding_harness", "notes",
+        }
+        sets = ["ended_at = ?", "outcome = ?"]
+        vals: list[Any] = [now_iso(), outcome]
+        for k, v in fields.items():
+            if k in allowed:
+                sets.append(f"{k} = ?")
+                vals.append(v)
+        vals.append(stage_run_id)
+        self.conn.execute(
+            f"UPDATE stage_runs SET {', '.join(sets)} WHERE id = ?", vals
+        )

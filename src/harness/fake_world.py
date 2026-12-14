@@ -26,6 +26,8 @@ class FakeWorld:
         self.notes: list[dict] = []
         self.statuses: list[dict] = []
         self._approval_counter = 0
+        self.build_complete_calls: list[dict] = []
+        self.change_live_calls: list[dict] = []
 
     # ---- world tools ----
     def helpdesk_get_ticket(self, ticket_id):
@@ -119,3 +121,45 @@ class FakeWorld:
             "statuses": [s["status"] for s in self.statuses],
             "replies": [r["text"] for r in self.replies],
         }
+
+    # ---- factory-token tools (used by orchestrator, not the app) ----
+
+    def view(self) -> dict:
+        """Minimal world view. Empty personas list => discovery asks everyone."""
+        return {"virtual_now": "2026-12-14T06:00:00Z", "personas": []}
+
+    def ask_person(self, persona_id: str, question: str) -> dict:
+        """Canned answer — enough to satisfy discovery without a real world."""
+        return {"answer": f"canned answer from {persona_id}"}
+
+    def mark_build_complete(
+        self,
+        order_id: str,
+        *,
+        product_id: str,
+        version: int,
+        repo_url: str,
+        commit_sha: str,
+        notes: str = "",
+        image_digest=None,
+    ) -> dict:
+        self.build_complete_calls.append({
+            "order_id": order_id,
+            "product_id": product_id,
+            "version": version,
+            "repo_url": repo_url,
+            "commit_sha": commit_sha,
+            "notes": notes,
+            "image_digest": image_digest,
+        })
+        return {"ok": True}
+
+    def report_change_live(
+        self, order_id: str, *, version: int, commit_sha: str
+    ) -> dict:
+        self.change_live_calls.append({
+            "order_id": order_id,
+            "version": version,
+            "commit_sha": commit_sha,
+        })
+        return {"ok": True}
