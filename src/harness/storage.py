@@ -1,0 +1,228 @@
+"""Storage layer — thin wrappers over SQLite for the harness's core tables.
+
+Idempotency is enforced at the database level:
+  - orders.order_id PRIMARY KEY         (same order_id twice = one order)
+  - deliveries.request_id PRIMARY KEY   (same request_id twice = first result)
+  - idempotency.key PRIMARY KEY         (outbound money calls)
+  - releases: partial unique index on (product_id) WHERE is_live = 1
+
+Concurrency:
+  - swap_live() uses BEGIN IMMEDIATE + two UPDATEs in one transaction
+  - a concurrent reader sees either old live or new live, never both, never none
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from typing import Any
+
+from .models import OrderStatusOutput
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class _Transaction:
+    """Explicit transaction context. BEGIN IMMEDIATE serializes writers."""
+
+    def __init__(self, conn: sqlite3.Connection, immediate: bool = True):
+        self.conn = conn
+        self.immediate = immediate
+
+    def __enter__(self):
+        self.conn.execute("BEGIN IMMEDIATE" if self.immediate else "BEGIN")
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is None:
+            self.conn.execute("COMMIT")
+        else:
+            self.conn.execute("ROLLBACK")
+
+
+class Storage:
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+
+    # ---------- orders ----------
+    def get_order(self, order_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM orders WHERE order_id = ?", (order_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def create_order(
+        self,
+        *,
+        order_id: str,
+        run_id: str,
+        kind: str,
+        product_id: str | None = None,
+        client_name: str | None = None,
+        request_text: str | None = None,
+        world: dict[str, Any] | None = None,
+        virtual_now: str | None = None,
+    ) -> bool:
+        """Return True if newly created; False if order_id already exists."""
+        now = now_iso()
+        world_json = json.dumps(world) if world is not None else None
+        try:
+            self.conn.execute(
+                """INSERT INTO orders (
+                    order_id, run_id, kind, product_id, client_name,
+                    request_text, world_json, virtual_now, state, stage,
+                    note, release_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    order_id,
+                    run_id,
+                    kind,
+                    product_id,
+                    client_name,
+                    request_text,
+                    world_json,
+                    virtual_now,
+                    "queued",
+                    None,
+                    None,
+                    None,
+                    now,
+                    now,
+                ),
+            )
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+    def update_order(self, order_id: str, **fields: Any) -> None:
+        allowed = {"state", "stage", "note", "release_json"}
+        keys = [k for k in fields if k in allowed]
+        if not keys:
+            return
+        sets = ", ".join(f"{k} = ?" for k in keys)
+        vals: list[Any] = [fields[k] for k in keys]
+        vals.append(now_iso())
+        vals.append(order_id)
+        self.conn.execute(
+            f"UPDATE orders SET {sets}, updated_at = ? WHERE order_id = ?", vals
+        )
+
+    def order_status(self, order_id: str) -> OrderStatusOutput | None:
+        row = self.get_order(order_id)
+        if not row:
+            return None
+        release = json.loads(row["release_json"]) if row["release_json"] else None
+        return OrderStatusOutput(
+            state=row["state"],
+            stage=row["stage"],
+            note=row["note"],
+            release=release,
+        )
+
+    # ---------- runs ----------
+    def create_run(
+        self, run_id: str, order_id: str, budget_usd: float = 0.0
+    ) -> None:
+        self.conn.execute(
+            """INSERT OR IGNORE INTO runs (run_id, order_id, started_at, budget_usd)
+               VALUES (?, ?, ?, ?)""",
+            (run_id, order_id, now_iso(), budget_usd),
+        )
+
+    # ---------- releases ----------
+    def insert_release(
+        self,
+        product_id: str,
+        version: int,
+        *,
+        commit_sha: str | None = None,
+        port: int | None = None,
+        is_live: int = 0,
+        notes: str | None = None,
+    ) -> None:
+        self.conn.execute(
+            """INSERT INTO releases (
+                product_id, version, commit_sha, port, is_live, notes, deployed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (product_id, version, commit_sha, port, is_live, notes, now_iso()),
+        )
+
+    def get_live_release(self, product_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM releases WHERE product_id = ? AND is_live = 1",
+            (product_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def set_release_live(
+        self, product_id: str, version: int, is_live: int
+    ) -> None:
+        """Raises sqlite3.IntegrityError if another version is already live."""
+        self.conn.execute(
+            "UPDATE releases SET is_live = ? WHERE product_id = ? AND version = ?",
+            (is_live, product_id, version),
+        )
+
+    def swap_live(self, product_id: str, new_version: int) -> None:
+        """Atomically swap the live version. Two UPDATEs, one transaction."""
+        with _Transaction(self.conn):
+            self.conn.execute(
+                "UPDATE releases SET is_live = 0 "
+                "WHERE product_id = ? AND is_live = 1",
+                (product_id,),
+            )
+            self.conn.execute(
+                "UPDATE releases SET is_live = 1 "
+                "WHERE product_id = ? AND version = ?",
+                (product_id, new_version),
+            )
+
+    # ---------- deliveries ----------
+    def get_delivery(self, request_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT * FROM deliveries WHERE request_id = ?", (request_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def record_delivery(
+        self,
+        *,
+        request_id: str,
+        product_id: str,
+        kind: str,
+        virtual_now: str | None,
+        payload: dict[str, Any],
+        served_by_version: int | None,
+        status: str,
+        summary: str | None,
+        response: dict[str, Any],
+        duration_ms: int,
+    ) -> bool:
+        """Return True if newly recorded; False if request_id already exists."""
+        try:
+            self.conn.execute(
+                """INSERT INTO deliveries (
+                    request_id, product_id, kind, virtual_now, payload_json,
+                    received_at, served_by_version, status, summary,
+                    response_json, duration_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    request_id,
+                    product_id,
+                    kind,
+                    virtual_now,
+                    json.dumps(payload),
+                    now_iso(),
+                    served_by_version,
+                    status,
+                    summary,
+                    json.dumps(response),
+                    duration_ms,
+                ),
+            )
+            return True
+        except sqlite3.IntegrityError:
+            return False
