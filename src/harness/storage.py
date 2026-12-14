@@ -226,3 +226,52 @@ class Storage:
             return True
         except sqlite3.IntegrityError:
             return False
+
+    # ---------- questions (discovery audit) ----------
+    def record_question(
+        self,
+        order_id: str,
+        persona_id: str,
+        question: str,
+        answer: str | None,
+    ) -> None:
+        self.conn.execute(
+            """INSERT INTO questions (order_id, persona_id, question, answer, asked_at, answered_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (order_id, persona_id, question, answer, now_iso(), now_iso() if answer else None),
+        )
+
+    def get_questions(self, order_id: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM questions WHERE order_id = ? ORDER BY id", (order_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    # ---------- molds ----------
+    def save_mold(self, product_id: str, version: int, mold: dict) -> None:
+        self.conn.execute(
+            """INSERT OR REPLACE INTO molds
+               (product_id, version, created_at, mold_json, parent_version)
+               VALUES (?, ?, ?, ?, ?)""",
+            (
+                product_id,
+                version,
+                mold["created_at"],
+                json.dumps(mold),
+                mold.get("parent_version"),
+            ),
+        )
+
+    def get_mold(self, product_id: str, version: int) -> dict | None:
+        row = self.conn.execute(
+            "SELECT mold_json FROM molds WHERE product_id = ? AND version = ?",
+            (product_id, version),
+        ).fetchone()
+        return json.loads(row["mold_json"]) if row else None
+
+    def list_molds(self, product_id: str) -> list[int]:
+        rows = self.conn.execute(
+            "SELECT version FROM molds WHERE product_id = ? ORDER BY version",
+            (product_id,),
+        ).fetchall()
+        return [r["version"] for r in rows]
