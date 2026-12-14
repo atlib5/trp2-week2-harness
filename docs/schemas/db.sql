@@ -104,7 +104,8 @@ CREATE TABLE IF NOT EXISTS approval_requests (
     summary         TEXT,
     status          TEXT NOT NULL,   -- pending|approved|rejected
     created_at      TEXT NOT NULL,
-    decided_at      TEXT
+    decided_at      TEXT,
+    context_json    TEXT             -- JSON context for approval execution
 );
 
 CREATE TABLE IF NOT EXISTS questions (

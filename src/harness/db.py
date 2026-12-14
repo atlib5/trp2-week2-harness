@@ -39,3 +39,17 @@ def init_db(conn: sqlite3.Connection, schema_sql: str | None = None) -> None:
     if schema_sql is None:
         schema_sql = SCHEMA_PATH.read_text()
     conn.executescript(schema_sql)
+    _migrate(conn)
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after initial schema (SQLite has no IF NOT EXISTS for ALTER)."""
+    migrations = [
+        ("approval_requests", "context_json", "TEXT"),
+    ]
+    for table, column, definition in migrations:
+        existing = {
+            row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
