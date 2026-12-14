@@ -23,7 +23,12 @@ class ExaminerClient:
             return r.json()
 
     def examine(
-        self, product_id: str, version: int, replays: list[dict]
+        self,
+        product_id: str,
+        version: int,
+        replays: list[dict],
+        *,
+        policy_version: int = 1,
     ) -> dict:
         with self._client() as c:
             r = c.post(
@@ -32,6 +37,7 @@ class ExaminerClient:
                     "product_id": product_id,
                     "version": version,
                     "replays": replays,
+                    "policy_version": policy_version,
                 },
             )
             r.raise_for_status()

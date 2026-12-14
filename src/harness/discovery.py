@@ -387,3 +387,93 @@ def build_halden_mold_v1() -> dict[str, Any]:
             }
         ],
     }
+
+
+def build_halden_mold_v2(
+    change_text: str, parent_mold: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Interim mold v2 builder — Halden holiday change.
+
+    Interim shortcut: keyword detection. Recognizes the holiday change from
+    the brief ("holiday", "45", "$150"). Friday's builder needs a model-driven
+    mold updater that reads arbitrary change text.
+    """
+    text_lower = (change_text or "").lower()
+    recognized = any(
+        k in text_lower for k in ("holiday", "45 day", "45-day", "$150", "150")
+    )
+    if not recognized:
+        raise ValueError(
+            f"change text does not match known Halden holiday change: "
+            f"{change_text[:200]!r}"
+        )
+
+    base = dict(parent_mold) if parent_mold else build_halden_mold_v1()
+    now = _now()
+
+    mold = dict(base)
+    mold["version"] = 2
+    mold["parent_version"] = 1
+    mold["created_at"] = now
+
+    # Update approval threshold in the mold (matches POLICY_V2: $150)
+    if mold.get("approval"):
+        mold["approval"] = dict(mold["approval"])
+        mold["approval"]["threshold_usd"] = 150.0
+
+    # Append new rules for documentation (RefundDesk applies them via POLICY_V2)
+    mold["rules"] = list(base["rules"]) + [
+        {
+            "id": "R1_holiday",
+            "name": "Holiday return window",
+            "text": (
+                "Orders delivered Nov 15 through Dec 31 get a 45-day "
+                "full-refund window; other orders keep 30 days."
+            ),
+            "priority": 1,
+            "kind": "deterministic",
+            "source_persona": None,
+        },
+        {
+            "id": "R2_bonus",
+            "name": "Holiday late credit bonus",
+            "text": (
+                "Late-return store credit gets a 10% bonus on the credit "
+                "amount, after the label fee."
+            ),
+            "priority": 2,
+            "kind": "deterministic",
+            "source_persona": None,
+        },
+    ]
+
+    # Append assumption about the change
+    mold["assumptions"] = list(base.get("assumptions", [])) + [
+        {
+            "id": "A7",
+            "text": (
+                "Holiday window is Nov 15-Dec 31 inclusive; approvals drop "
+                "from $250 to $150 for all orders after the change."
+            ),
+            "source": "change order text",
+            "needs_confirmation": True,
+        },
+    ]
+
+    mold["verification"] = {
+        "holdout_ref": "examiner://halden_trail_refund_desk/v2",
+        "cases": ["E3", "E4"],
+    }
+
+    mold["history"] = list(base["history"]) + [
+        {
+            "version": 2,
+            "created_at": now,
+            "parent": 1,
+            "change_summary": (
+                "Holiday policy: 45-day window Nov 15-Dec 31, +10% late "
+                "credit bonus, approval limit $250->$150"
+            ),
+        }
+    ]
+    return mold

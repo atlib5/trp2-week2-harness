@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from .orchestrator import run_new_product
+from .orchestrator import run_change, run_new_product
 from .storage import Storage
 
 log = logging.getLogger(__name__)
@@ -44,13 +44,10 @@ def process_order(
                 order_id=order_id, run_id=run_id, db_path=db_path,
             )
         if kind == "change":
-            # Phase 9 will add run_change.
-            log.warning("worker: change orders not yet implemented (Phase 9)")
-            storage.update_order(
-                order_id, state="failed", stage="change_unsupported",
-                note="change orders not yet implemented",
+            return run_change(
+                storage, world, examiner, deployer,
+                order_id=order_id, run_id=run_id, db_path=db_path,
             )
-            return None
         log.error("worker: unknown kind %r", kind)
         storage.update_order(order_id, state="failed", note=f"unknown kind {kind}")
         return None

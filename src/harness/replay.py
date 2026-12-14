@@ -213,3 +213,57 @@ def build_halden_replays(desk_class=RefundDesk) -> list[dict]:
     replays.append(_single_step_case("E10", world, desk_class=desk_class))
 
     return replays
+
+
+def build_halden_replays_v2(desk_class=RefundDesk) -> list[dict]:
+    """V2 replays — Halden holiday change. Only cases that differ under v2.
+
+    E3: non-holiday delivered Oct 20, day 55 -> late credit $152 x 1.10 = $167.20
+    E4: defect, day 1 -> replacement (unchanged, sanity check)
+
+    E1 v2 (approval at $172) is tested by unit tests in
+    tests/test_refund_desk_rules.py (test_v2_e1_requires_approval_at_172).
+    """
+    from .products.refund_desk import POLICY_V2
+
+    replays = []
+
+    # E3 with v2: credit $167.20
+    world = _setup_world(
+        _make_order(delivered="2026-10-20T00:00:00Z", lines=[{
+            "line_id": "L1", "price_paid": 160.00, "final_sale": False,
+            "amount_already_refunded": 0.0, "kit_parts": None,
+        }]),
+        "Hiking boots unworn, want refund",
+    )
+    with tempfile.TemporaryDirectory() as td:
+        storage = _mk_storage(Path(td))
+        desk = desk_class(world, storage, POLICY_V2, "halden_trail_refund_desk")
+        desk.handle_ticket_created(
+            {"ticket_id": "T1", "order_number": "H-1001"},
+            "2026-12-14T10:00:00Z", "req-E3-v2",
+        )
+        replays.append({"case_id": "E3", "actual_steps": [world.snapshot()]})
+
+    # E4 with v2: defect -> replacement (unchanged from v1)
+    world = _setup_world(
+        _make_order(
+            delivered="2026-12-10T00:00:00Z",
+            shipping_fee=6.95,
+            lines=[{
+                "line_id": "L1", "price_paid": 45.00, "final_sale": False,
+                "amount_already_refunded": 0.0, "kit_parts": None,
+            }],
+        ),
+        "Headlamp arrived cracked",
+    )
+    with tempfile.TemporaryDirectory() as td:
+        storage = _mk_storage(Path(td))
+        desk = desk_class(world, storage, POLICY_V2, "halden_trail_refund_desk")
+        desk.handle_ticket_created(
+            {"ticket_id": "T1", "order_number": "H-1001"},
+            "2026-12-11T10:00:00Z", "req-E4-v2",
+        )
+        replays.append({"case_id": "E4", "actual_steps": [world.snapshot()]})
+
+    return replays

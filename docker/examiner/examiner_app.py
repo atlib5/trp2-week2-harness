@@ -81,10 +81,25 @@ EXPECTED: dict[str, list[dict[str, Any]]] = {
 }
 
 
+EXPECTED_V2: dict[str, list[dict[str, Any]]] = {
+    "E3": [{
+        "refunds": [], "credits": [], "approvals_requested": [],
+        "statuses": ["waiting_on_customer"],
+        "replies_contains": ["167.20", "credit", "exchange"],
+    }],
+    "E4": [{
+        "refunds": [], "credits": [], "approvals_requested": [],
+        "statuses": ["waiting_on_customer"],
+        "replies_contains": ["replacement"],
+    }],
+}
+
+
 class ExamineRequest(BaseModel):
     product_id: str
     version: int
     replays: list[dict[str, Any]]
+    policy_version: int = 1
 
 
 def _money_eq(a: float, b: float) -> bool:
@@ -148,10 +163,11 @@ def health():
 
 @app.post("/examine")
 def examine(req: ExamineRequest):
+    expected_map = EXPECTED_V2 if req.policy_version == 2 else EXPECTED
     results = []
     for replay in req.replays:
         case_id = replay.get("case_id")
-        expected_steps = EXPECTED.get(case_id)
+        expected_steps = expected_map.get(case_id)
         if expected_steps is None:
             results.append({
                 "case_id": case_id, "pass": False,

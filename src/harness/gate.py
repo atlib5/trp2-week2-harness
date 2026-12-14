@@ -11,9 +11,18 @@ def check_release(
     product_id: str,
     version: int,
     replays: list[dict],
+    policy_version: int = 1,
 ) -> dict:
-    """Ask examiner for verdict. Returns verdict dict as-is."""
-    return examiner.examine(product_id, version, replays)
+    """Ask examiner for verdict. Returns verdict dict as-is.
+
+    Only passes policy_version kwarg when > 1 to keep compatibility with
+    fake examiners that do not accept it.
+    """
+    if policy_version == 1:
+        return examiner.examine(product_id, version, replays)
+    return examiner.examine(
+        product_id, version, replays, policy_version=policy_version
+    )
 
 
 def is_release_allowed(verdict: dict) -> bool:
