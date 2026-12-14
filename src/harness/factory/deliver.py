@@ -19,6 +19,7 @@ from typing import Any
 
 from ..models import DeliverOutput
 from ..storage import Storage
+from ..traffic import route_delivery
 
 log = logging.getLogger(__name__)
 
@@ -50,21 +51,29 @@ def deliver(storage: Storage, payload: dict[str, Any]) -> DeliverOutput:
             summary=existing["summary"],
         )
 
-    live = storage.get_live_release(product_id) if product_id else None
-    if live is None:
+    if not product_id:
         result = DeliverOutput(
             request_id=request_id,
             status="rejected",
             served_by_version=None,
-            summary=f"no live version for product_id={product_id!r}",
+            summary="missing product_id",
         )
     else:
-        # Phase 8 replaces this branch with an HTTP call to the live app.
+        # Route to the product's live version (traffic channel).
+        # traffic.route_delivery returns {status, served_by_version, summary}.
+        routed = route_delivery(
+            storage,
+            product_id=product_id,
+            request_id=request_id,
+            kind=kind or "",
+            virtual_now=virtual_now or "",
+            payload=inner if isinstance(inner, dict) else {"_raw": inner},
+        )
         result = DeliverOutput(
             request_id=request_id,
-            status="rejected",
-            served_by_version=live["version"],
-            summary="live-app routing not yet implemented (Phase 8)",
+            status=routed["status"],
+            served_by_version=routed["served_by_version"],
+            summary=routed["summary"],
         )
 
     duration_ms = int((time.monotonic() - t0) * 1000)
