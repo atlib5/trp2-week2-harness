@@ -13,7 +13,9 @@ shape. Once the deployer exists, the "no live app" branch is replaced.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import threading
 import time
 from typing import Any
 
@@ -23,8 +25,36 @@ from ..traffic import route_delivery
 
 log = logging.getLogger(__name__)
 
+_guard = threading.Lock()
+_inflight: dict[str, list] = {}  # request_id -> [lock, waiters]
+
+
+@contextlib.contextmanager
+def _request_lock(request_id: str):
+    """Serialize concurrent deliveries that share a request_id."""
+    with _guard:
+        entry = _inflight.setdefault(request_id, [threading.Lock(), 0])
+        entry[1] += 1
+    entry[0].acquire()
+    try:
+        yield
+    finally:
+        entry[0].release()
+        with _guard:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _inflight.pop(request_id, None)
+
 
 def deliver(storage: Storage, payload: dict[str, Any]) -> DeliverOutput:
+    rid = payload.get("request_id")
+    if not rid:
+        return _deliver_locked(storage, payload)
+    with _request_lock(str(rid)):
+        return _deliver_locked(storage, payload)
+
+
+def _deliver_locked(storage: Storage, payload: dict[str, Any]) -> DeliverOutput:
     t0 = time.monotonic()
     request_id = payload.get("request_id")
     product_id = payload.get("product_id")
@@ -75,6 +105,12 @@ def deliver(storage: Storage, payload: dict[str, Any]) -> DeliverOutput:
             served_by_version=routed["served_by_version"],
             summary=routed["summary"],
         )
+        if routed.get("transient"):
+            # Outage / timeout / app error: do NOT store as the "first result",
+            # so Sim Hours' one retry with the same request_id really re-runs it.
+            log.warning("deliver: transient failure not cached request_id=%s: %s",
+                        request_id, result.summary)
+            return result
 
     duration_ms = int((time.monotonic() - t0) * 1000)
     storage.record_delivery(

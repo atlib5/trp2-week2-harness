@@ -90,7 +90,7 @@ def create_app() -> FastAPI:
             log.exception("handle error: %s", e)
             return JSONResponse(
                 {"status": "rejected", "summary": f"internal error: {e}"},
-                status_code=200,  # contract expects valid response, not 500
+                status_code=503,  # transient: front door must not cache this
             )
 
         return result

@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from .auth import AuthError, verify_request
@@ -30,6 +32,10 @@ from .factory.deliver import deliver as _deliver
 from .factory.order_status import order_status as _order_status
 from .factory.submit_order import submit_order as _submit_order
 from .storage import Storage
+from .deployer import Deployer
+from .examiner_client import ExaminerClient
+from .world_client import WorldClient
+from .worker import enqueue
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +64,31 @@ def create_app(
     app.state.secret = effective_secret
     app.state.storage = effective_storage
     app.state.cfg = cfg
+    app.state.deployer = Deployer(effective_storage)
+    app.state.examiner = ExaminerClient(
+        os.environ.get("EXAMINER_URL", "http://127.0.0.1:8200")
+    )
+
+    @app.on_event("shutdown")
+    def _shutdown_deployer():
+        app.state.deployer.shutdown_all()
+
+    def _start_build(payload: dict, out) -> None:
+        """Start the orchestrator for a NEW order only (not duplicates)."""
+        if not out.accepted or out.message != "queued":
+            return
+        w = payload.get("world") or {}
+        world = WorldClient(
+            w.get("mcp_url") or w.get("url") or "",
+            factory_token=w.get("factory_token") or w.get("token") or "",
+            app_token=w.get("app_token") or "",
+        )
+        enqueue(
+            app.state.storage, world, app.state.examiner,
+            app.state.deployer,
+            order_id=payload["order_id"], run_id=payload["run_id"],
+            db_path=str(cfg.harness_db_path),
+        )
 
     async def verified_body(request: Request) -> bytes:
         """Read raw body, verify HMAC+bearer, return raw bytes. 401 on failure."""
@@ -83,7 +114,9 @@ def create_app(
     async def submit_order_endpoint(request: Request):
         raw = await verified_body(request)
         payload = _parse_json(raw)
-        return JSONResponse(_submit_order(app.state.storage, payload).model_dump())
+        out = _submit_order(app.state.storage, payload)
+        _start_build(payload, out)
+        return JSONResponse(out.model_dump())
 
     @app.post("/order_status")
     async def order_status_endpoint(request: Request):
@@ -97,7 +130,8 @@ def create_app(
     async def deliver_endpoint(request: Request):
         raw = await verified_body(request)
         payload = _parse_json(raw)
-        return JSONResponse(_deliver(app.state.storage, payload).model_dump())
+        out = await run_in_threadpool(_deliver, app.state.storage, payload)
+        return JSONResponse(out.model_dump())
 
     # ----- JSON-RPC 2.0 MCP -----
 
@@ -159,7 +193,9 @@ def create_app(
         if name == "describe":
             return _describe().model_dump()
         if name == "submit_order":
-            return _submit_order(app.state.storage, arguments).model_dump()
+            out = _submit_order(app.state.storage, arguments)
+            _start_build(arguments, out)
+            return out.model_dump()
         if name == "order_status":
             return _order_status(
                 app.state.storage, arguments.get("order_id")
@@ -205,7 +241,9 @@ def create_app(
             elif method == "tools/call":
                 tool_name = params.get("name")
                 arguments = params.get("arguments") or {}
-                tool_result = dispatch_tool(tool_name, arguments)
+                tool_result = await run_in_threadpool(
+                    dispatch_tool, tool_name, arguments
+                )
                 result = {
                     "content": [
                         {"type": "text", "text": json.dumps(tool_result)}

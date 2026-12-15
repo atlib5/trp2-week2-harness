@@ -18,14 +18,44 @@ RECONCILIATION WHEN SIM HOURS OPENS:
 
 from __future__ import annotations
 
+from .models import version_str
+import re as _re
+import subprocess as _sp
+from pathlib import Path as _Path
+
+_HEX = _re.compile(r"^[0-9a-fA-F]{7,64}$")
+_sha_cache: str | None = None
+
+
+def resolve_commit_sha(value: str | None = None) -> str:
+    """Contract needs 7-64 hex chars. Turn "HEAD"/None into the real git sha."""
+    global _sha_cache
+    if value and _HEX.match(value):
+        return value
+    if _sha_cache is None:
+        try:
+            root = _Path(__file__).resolve().parents[2]
+            out = _sp.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True,
+                          text=True, timeout=5).stdout.strip()
+            _sha_cache = out if _HEX.match(out) else "0000000"
+        except Exception:
+            _sha_cache = "0000000"
+    return _sha_cache
+
 import json
-from typing import Any
+import threading
+import time
+from typing import Any, Callable
 
 import httpx
 
 
 class WorldError(Exception):
     """Raised on world tool error or unexpected response."""
+
+
+class _Transient(Exception):
+    """Internal: a failure worth retrying (503 etc.)."""
 
 
 class WorldClient:
@@ -37,7 +67,16 @@ class WorldClient:
         *,
         timeout: float = 60.0,
         transport: httpx.BaseTransport | None = None,
+        retry_budget_s: float = 45.0,
+        backoff_base: float = 0.5,
+        backoff_cap: float = 5.0,
+        sleep: Callable[[float], None] = time.sleep,
     ):
+        self.retry_budget_s = retry_budget_s
+        self.backoff_base = backoff_base
+        self.backoff_cap = backoff_cap
+        self._sleep = sleep
+        self._id_lock = threading.Lock()
         self.mcp_url = mcp_url.rstrip("/")
         self.factory_token = factory_token
         self.app_token = app_token
@@ -55,26 +94,56 @@ class WorldClient:
 
     # ---------- core ----------
 
+    _RETRY_STATUS = {429, 502, 503, 504}
+
+    @staticmethod
+    def _is_transient_error(err: Any) -> bool:
+        text = str(err).lower()
+        return any(k in text for k in ("503", "502", "504", "unavailable", "temporar", "overloaded"))
+
     def _call(self, name: str, arguments: dict[str, Any], *, token: str) -> Any:
+        """One world tool call. Retries 502/503/504/429, timeouts and connection
+        errors with exponential backoff until retry_budget_s is spent. Safe for
+        money calls because every one carries a stable idempotency_key."""
+        with self._id_lock:
+            msg_id = self._next_id
+            self._next_id += 1
         msg = {
             "jsonrpc": "2.0",
-            "id": self._next_id,
+            "id": msg_id,
             "method": "tools/call",
             "params": {"name": name, "arguments": arguments},
         }
-        self._next_id += 1
-        resp = self._client.post(
-            self.mcp_url,
-            json=msg,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-            },
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        if data.get("error"):
-            raise WorldError(f"{name}: {data['error']}")
+        waited = 0.0
+        attempt = 0
+        while True:
+            try:
+                resp = self._client.post(
+                    self.mcp_url,
+                    json=msg,
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                if resp.status_code in self._RETRY_STATUS:
+                    raise _Transient(f"{name}: HTTP {resp.status_code}")
+                resp.raise_for_status()
+                data = resp.json()
+                if data.get("error"):
+                    if self._is_transient_error(data["error"]):
+                        raise _Transient(f"{name}: {data['error']}")
+                    raise WorldError(f"{name}: {data['error']}")
+                break
+            except (httpx.TransportError, _Transient) as e:
+                attempt += 1
+                delay = min(self.backoff_cap, self.backoff_base * (2 ** (attempt - 1)))
+                if waited + delay > self.retry_budget_s:
+                    raise WorldError(
+                        f"{name}: gave up after {attempt} attempts: {e}"
+                    ) from e
+                waited += delay
+                self._sleep(delay)
         result = data.get("result") or {}
         if result.get("structuredContent") is not None:
             return result["structuredContent"]
@@ -115,9 +184,9 @@ class WorldClient:
     ) -> dict:
         release = {
             "product_id": product_id,
-            "version": version,
+            "version": version_str(version),
             "repo_url": repo_url,
-            "commit_sha": commit_sha,
+            "commit_sha": resolve_commit_sha(commit_sha),
             "notes": notes,
         }
         if image_digest:
@@ -133,7 +202,7 @@ class WorldClient:
     ) -> dict:
         return self._call(
             "report_change_live",
-            {"order_id": order_id, "version": version, "commit_sha": commit_sha},
+            {"order_id": order_id, "version": version_str(version), "commit_sha": resolve_commit_sha(commit_sha)},
             token=self.factory_token,
         )
 

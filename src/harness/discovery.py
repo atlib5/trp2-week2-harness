@@ -294,7 +294,7 @@ def build_halden_mold_v1() -> dict[str, Any]:
             },
         ],
         "approval": {
-            "channel": "#refund-approvals",
+            "channel": "refund-approvals",
             "threshold_usd": 250.0,
             "approver_persona": "tomas",
         },

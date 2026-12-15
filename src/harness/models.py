@@ -8,7 +8,31 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+
+
+def version_str(v: Any) -> str | None:
+    """Contract wants string versions ("1.0.0"); internally we keep ints.
+
+    int n -> "n.0.0"; a release dict -> its version; a string passes through.
+    """
+    if v is None:
+        return None
+    if isinstance(v, dict):
+        return version_str(v.get("version"))
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, int):
+        return f"{v}.0.0"
+    return str(v)
+
+
+class _ContractOut(BaseModel):
+    """Contract output: optional fields are omitted, never sent as null."""
+
+    def model_dump(self, **kw):  # type: ignore[override]
+        kw.setdefault("exclude_none", True)
+        return super().model_dump(**kw)
 
 
 class DescribeResponse(BaseModel):
@@ -31,17 +55,22 @@ class SubmitOrderInput(BaseModel):
     virtual_now: str | None = None
 
 
-class SubmitOrderOutput(BaseModel):
+class SubmitOrderOutput(_ContractOut):
     accepted: bool
     product_id: str | None = None
     message: str
 
 
-class OrderStatusOutput(BaseModel):
+class OrderStatusOutput(_ContractOut):
     state: str
     stage: str | None = None
     note: str | None = None
-    release: dict[str, Any] | None = None
+    release: str | None = None  # e.g. "1.0.0" (string, not an object)
+
+    @field_validator("release", mode="before")
+    @classmethod
+    def _release_str(cls, v):
+        return version_str(v)
 
 
 class DeliverInput(BaseModel):
@@ -52,11 +81,21 @@ class DeliverInput(BaseModel):
     payload: dict[str, Any]
 
 
-class DeliverOutput(BaseModel):
+class DeliverOutput(_ContractOut):
     request_id: str
     status: str  # "handled" | "deferred" | "rejected"
-    served_by_version: int | None = None
+    served_by_version: str | None = None
     summary: str | None = None
+
+    @field_validator("served_by_version", mode="before")
+    @classmethod
+    def _ver_str(cls, v):
+        return version_str(v)
+
+    @field_validator("summary", mode="after")
+    @classmethod
+    def _cap(cls, v):
+        return v[:2000] if isinstance(v, str) else v
 
 
 # ---------------------------------------------------------------------------

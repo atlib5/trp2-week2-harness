@@ -114,10 +114,10 @@ def test_deliver_idempotent_no_live(client):
     r2 = signed_post(client, "/deliver", body)
     assert r1.status_code == 200 and r2.status_code == 200
     assert r1.json()["status"] == "rejected"
-    assert r1.json()["served_by_version"] is None
+    assert r1.json().get("served_by_version") is None
     # Second call must return the same response (idempotency by request_id).
     assert r2.json()["status"] == r1.json()["status"]
-    assert r2.json()["served_by_version"] == r1.json()["served_by_version"]
+    assert r2.json().get("served_by_version") == r1.json().get("served_by_version")
     assert r2.json()["summary"] == r1.json()["summary"]
 
 

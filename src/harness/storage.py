@@ -33,14 +33,23 @@ class _Transaction:
         self.immediate = immediate
 
     def __enter__(self):
-        self.conn.execute("BEGIN IMMEDIATE" if self.immediate else "BEGIN")
+        self._lock = getattr(self.conn, "lock", None)
+        if self._lock is not None:
+            self._lock.acquire()
+        try:
+            self.conn.execute("BEGIN IMMEDIATE" if self.immediate else "BEGIN")
+        except BaseException:
+            if self._lock is not None:
+                self._lock.release()
+            raise
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        if exc_type is None:
-            self.conn.execute("COMMIT")
-        else:
-            self.conn.execute("ROLLBACK")
+        try:
+            self.conn.execute("COMMIT" if exc_type is None else "ROLLBACK")
+        finally:
+            if self._lock is not None:
+                self._lock.release()
 
 
 class Storage:

@@ -146,14 +146,14 @@ def test_mark_build_complete_shape():
             product_id="halden_trail_refund_desk",
             version=1,
             repo_url="https://github.com/atlib5/trp2-week2-harness",
-            commit_sha="abc123",
+            commit_sha="abc1234",
             notes="initial release",
         )
     args = seen["body"]["params"]["arguments"]
     assert args["order_id"] == "O1"
     assert args["release"]["product_id"] == "halden_trail_refund_desk"
-    assert args["release"]["version"] == 1
-    assert args["release"]["commit_sha"] == "abc123"
+    assert args["release"]["version"] == "1.0.0"
+    assert args["release"]["commit_sha"] == "abc1234"
     assert args["release"]["notes"] == "initial release"
 
 

@@ -620,7 +620,7 @@ class RefundDesk:
         import json
 
         resp = self.world.teamchat_request_approval(
-            channel="#refund-approvals",
+            channel="refund-approvals",
             summary=(
                 f"{action} ${amount:.2f} on {order_number} line {line_id} "
                 f"(ticket {ticket_id})"

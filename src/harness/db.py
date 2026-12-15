@@ -12,12 +12,34 @@ The schema is at docs/schemas/db.sql and is idempotent (IF NOT EXISTS).
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 
 SCHEMA_PATH = Path(__file__).resolve().parents[2] / "docs" / "schemas" / "db.sql"
 
 
-def open_db(path: Path | str) -> sqlite3.Connection:
+class LockedConnection:
+    """sqlite3 connection shared by many threads. Every statement takes an RLock;
+    Storage's transactions hold the same lock for their whole duration, so a
+    blue-green swap can never interleave with another thread's statements."""
+
+    def __init__(self, conn: sqlite3.Connection):
+        self._conn = conn
+        self.lock = threading.RLock()
+
+    def execute(self, *a, **k):
+        with self.lock:
+            return self._conn.execute(*a, **k)
+
+    def executescript(self, *a, **k):
+        with self.lock:
+            return self._conn.executescript(*a, **k)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+
+def open_db(path: Path | str) -> "LockedConnection":
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(
@@ -32,7 +54,7 @@ def open_db(path: Path | str) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=5000")
-    return conn
+    return LockedConnection(conn)
 
 
 def init_db(conn: sqlite3.Connection, schema_sql: str | None = None) -> None:

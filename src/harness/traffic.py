@@ -35,7 +35,7 @@ def route_delivery(
     kind: str,
     virtual_now: str,
     payload: dict[str, Any],
-    timeout: float = 60.0,
+    timeout: float = 100.0,  # under the 120 s Halden deadline
     client_factory: Callable[[], httpx.Client] | None = None,
 ) -> dict[str, Any]:
     """Route one delivery to the live version of `product_id`.
@@ -50,6 +50,7 @@ def route_delivery(
             "status": "rejected",
             "served_by_version": None,
             "summary": f"no live version for product {product_id!r}",
+            "transient": True,
         }
 
     port = live.get("port")
@@ -82,6 +83,7 @@ def route_delivery(
             "status": "deferred",
             "served_by_version": version,
             "summary": f"live app v{version} timed out after {timeout}s",
+            "transient": True,
         }
     except Exception as e:
         log.exception("route error: %s", e)
@@ -89,6 +91,7 @@ def route_delivery(
             "status": "rejected",
             "served_by_version": version,
             "summary": f"route error: {e}",
+            "transient": True,
         }
 
     if r.status_code != 200:
@@ -96,6 +99,7 @@ def route_delivery(
             "status": "rejected",
             "served_by_version": version,
             "summary": f"live app v{version} returned HTTP {r.status_code}",
+            "transient": r.status_code >= 500,
         }
 
     try:

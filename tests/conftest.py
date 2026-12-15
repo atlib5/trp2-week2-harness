@@ -19,3 +19,13 @@ def conn(tmp_path):
 @pytest.fixture
 def storage(conn):
     return Storage(conn)
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_background_build(monkeypatch):
+    """In-process tests must not start the orchestrator; e2e tests run the
+    front door as a subprocess and are unaffected."""
+    monkeypatch.setattr("harness.app.enqueue", lambda *a, **k: None)

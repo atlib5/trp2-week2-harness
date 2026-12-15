@@ -181,7 +181,7 @@
     }
   ],
   "approval": {
-    "channel": "#refund-approvals",
+    "channel": "refund-approvals",
     "threshold_usd": 250.0,
     "approver_persona": "tomas"
   },

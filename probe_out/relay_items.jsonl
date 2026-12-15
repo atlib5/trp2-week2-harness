@@ -1,0 +1,2 @@
+{"message_id": "msg_M2oD4YOG23zT9F0fQ7i5i4RW", "run_id": null, "kind": "health", "sent_at": "2026-12-15T13:56:54.843000+00:00", "deadline": "2026-12-15T13:56:59.843000+00:00", "deadline_ms": 1797343019843, "delivery": 1, "tool": "describe", "args": {}}
+{"message_id": "msg_l2UM-N2uIqM32fQyzFBFnhtk", "run_id": null, "kind": "health", "sent_at": "2026-12-15T13:58:31.009000+00:00", "deadline": "2026-12-15T13:58:36.009000+00:00", "deadline_ms": 1797343116009, "delivery": 1, "tool": "describe", "args": {}}
