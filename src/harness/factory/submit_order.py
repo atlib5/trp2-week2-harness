@@ -36,6 +36,9 @@ def submit_order(storage: Storage, payload: dict[str, Any]) -> SubmitOrderOutput
         )
 
     # Idempotency: same order_id twice = one order.
+    if inp.model_gateway:
+        from .. import llm
+        llm.set_gateway(inp.model_gateway)
     existing = storage.get_order(inp.order_id)
     if existing is not None and existing.get("run_id") != inp.run_id:
         # Same order id, different run: Sim Hours reuses ids between runs.

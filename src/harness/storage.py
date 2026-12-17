@@ -65,10 +65,32 @@ class Storage:
         answers from an old world can never be replayed into the new one.
         The ledger (stage_runs, questions, molds) is kept as history.
         """
+        self._archive_previous_runs(keep_run_id)
         for table in ("deliveries", "idempotency", "approval_requests", "releases"):
             self.conn.execute(f"DELETE FROM {table}")
         self.conn.execute("DELETE FROM runs WHERE run_id != ?", (keep_run_id,))
         self.conn.execute("DELETE FROM orders WHERE run_id != ?", (keep_run_id,))
+
+    def _archive_previous_runs(self, keep_run_id: str) -> None:
+        """Before forgetting an earlier run, keep its evidence (deliveries, releases,
+        orders) in data/archive/<run_id>/*.jsonl: the final grades them per run."""
+        try:
+            import json as _json
+            from pathlib import Path as _Path
+            runs = [r[0] for r in self.conn.execute(
+                "SELECT DISTINCT run_id FROM orders WHERE run_id != ?", (keep_run_id,)).fetchall()]
+            if not runs:
+                return
+            out = _Path("data") / "archive" / "_".join(sorted(runs))[:120]
+            out.mkdir(parents=True, exist_ok=True)
+            for table in ("orders", "deliveries", "releases"):
+                rows = [dict(r) for r in self.conn.execute(f"SELECT * FROM {table}").fetchall()]
+                if rows:
+                    with open(out / f"{table}.jsonl", "a", encoding="utf-8") as f:
+                        for row in rows:
+                            f.write(_json.dumps(row, default=str) + "\n")
+        except Exception:
+            pass   # archiving must never block a run
 
     def delete_order(self, order_id: str) -> None:
         self.conn.execute("DELETE FROM runs WHERE order_id = ?", (order_id,))

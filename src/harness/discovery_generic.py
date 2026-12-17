@@ -1,0 +1,206 @@
+"""Generic discovery for an UNSEEN client: brief + people -> questions -> mold.
+
+1. plan   Read the brief and the people list. With a model: it chooses specific
+          questions per person. Without one: a built-in bank of topic questions
+          that fit most service desks (money limits, time windows, hand-offs...).
+2. ask    Every question goes through ask_person and is recorded in the
+          `questions` table (the conversations/ export is written from it).
+3. follow With a model: it reads the answers, names what is still unknown or
+          contradictory and asks a second round.
+4. mold   With a model: a JSON mold. Every rule names the person who said it and
+          the question it came from; anything the people did NOT say is listed
+          under `defaults` with a reason, or under `unknowns`. Without a model:
+          a plain mold made of the answers themselves (nothing is invented).
+
+Questions are kept short and single-topic because the simulated people answer
+by keyword: one topic per question gets an answer, a mix gets filler.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+from .llm import LLM
+from .storage import Storage
+
+log = logging.getLogger(__name__)
+
+# Fallback bank: short, single-topic, no client-specific words.
+QUESTION_BANK = [
+    "What counts as success for this work?",
+    "Which cases must always go to a person?",
+    "What is the approval limit, and who approves above it?",
+    "What are the time windows or deadlines I must respect?",
+    "How is money calculated: fees, deductions, caps?",
+    "What are the exceptions to the normal rules?",
+    "How should I treat a repeat customer or a repeat request?",
+    "What happens when a request is duplicated?",
+    "How should replies be worded and signed?",
+    "What should I do when a system returns an error?",
+    "How do approval decisions reach me?",
+    "What scheduled jobs or reports are expected, and when?",
+    "Which rules might change, and how will you tell me?",
+    "What must I never do?",
+]
+
+PLAN_SYSTEM = (
+    "You plan discovery interviews for a software harness that must build a service app for an unseen "
+    "client. Given the client's request and the people available, choose SHORT, SINGLE-TOPIC questions "
+    "(each under 200 characters) that uncover rules, numbers, limits, time windows, hand-off conditions, "
+    "error handling, approvals and scheduled work. Each question goes to the person most likely to know."
+)
+
+FOLLOW_SYSTEM = (
+    "You review an interview. List what is still unknown, ambiguous or contradictory that the app needs "
+    "(numbers, windows, exceptions, who decides). Propose short single-topic follow-up questions."
+)
+
+MOLD_SYSTEM = (
+    "You write the specification (a mold) for a service app from an interview. Use ONLY what the people "
+    "said. Return JSON: {\"summary\": str, \"rules\": [{\"id\": str, \"text\": str, \"source\": \"persona:<id>\", "
+    "\"question_index\": int}], \"parameters\": {\"approval_threshold_cents\": int|null, "
+    "\"approval_channel\": str|null, \"signature\": str|null, \"currency\": str|null, "
+    "\"other\": {str: any}}, \"escalations\": [str], \"defaults\": [{\"field\": str, \"value\": any, "
+    "\"reason\": str}], \"unknowns\": [str]}. Anything you had to assume goes in `defaults` with a reason. "
+    "Anything not covered goes in `unknowns`. Never invent a number."
+)
+
+
+def _text_of(resp: Any) -> str:
+    if isinstance(resp, dict):
+        for k in ("answer", "reply", "text", "message"):
+            if resp.get(k):
+                return str(resp[k])
+        return json.dumps(resp)[:600]
+    return str(resp or "")
+
+
+def _personas(view: dict) -> list[dict]:
+    ps = view.get("personas") or (view.get("data") or {}).get("personas") or []
+    return [p for p in ps if isinstance(p, dict) and p.get("id")]
+
+
+def _brief(view: dict, request_text: str) -> str:
+    sc = view.get("scenario") or {}
+    parts = [request_text or "", sc.get("instruction_md") or "", view.get("brief") or ""]
+    return "\n\n".join(p for p in parts if p)[:6000]
+
+
+def plan_questions(llm: LLM | None, brief: str, personas: list[dict], limit: int) -> list[tuple[str, str]]:
+    if llm is not None:
+        try:
+            who = [{"id": p["id"], "role": p.get("role"), "name": p.get("display_name"),
+                    "suggested": (p.get("suggested_questions") or [])[:5]} for p in personas]
+            out = llm.complete_json(PLAN_SYSTEM, json.dumps(
+                {"request": brief, "people": who, "max_questions": limit,
+                 "format": {"questions": [{"persona_id": "id", "question": "text"}]}}))
+            items = out.get("questions") if isinstance(out, dict) else out
+            ids = {p["id"] for p in personas}
+            planned = [(q["persona_id"], q["question"].strip()[:480]) for q in items or []
+                       if isinstance(q, dict) and q.get("persona_id") in ids and q.get("question")]
+            if planned:
+                return planned[:limit]
+            log.warning("model planned no usable questions; using the question bank")
+        except Exception as e:
+            log.warning("question planning failed (%s); using the question bank", e)
+    # fallback: every topic to every person, suggested questions first
+    planned: list[tuple[str, str]] = []
+    for p in personas:
+        for q in list(p.get("suggested_questions") or []) + QUESTION_BANK:
+            planned.append((p["id"], q[:480]))
+    seen, uniq = set(), []
+    for pid, q in planned:
+        if (pid, q) not in seen:
+            seen.add((pid, q))
+            uniq.append((pid, q))
+    return uniq[:limit]
+
+
+def _ask_all(world, storage: Storage, order_id: str, pairs: list[tuple[str, str]],
+             log_rows: list[dict]) -> None:
+    for pid, q in pairs:
+        try:
+            ans = _text_of(world.ask_person(pid, q))
+        except Exception as e:
+            ans = f"(no answer: {e})"
+        storage.record_question(order_id, pid, q, ans)
+        log_rows.append({"i": len(log_rows), "persona": pid, "q": q, "a": ans})
+
+
+def _fallback_mold(product_id: str, brief: str, qa: list[dict]) -> dict:
+    """No model: keep the people's own words, sentence by sentence. Nothing invented."""
+    rules, seen = [], set()
+    for row in qa:
+        if row["a"].startswith("(no answer"):
+            continue
+        for sent in re.split(r"(?<=[.!?])\s+", row["a"]):
+            key = sent.strip().lower()
+            if len(key) < 12 or key in seen:
+                continue
+            seen.add(key)
+            m = re.match(r"(R\d+)\b", sent.strip())
+            rules.append({"id": m.group(1) if m else f"S{len(rules) + 1}", "text": sent.strip(),
+                          "source": f"persona:{row['persona']}", "question_index": row["i"]})
+    return {"summary": (brief or "")[:300], "rules": rules,
+            "parameters": {"approval_threshold_cents": None, "approval_channel": None,
+                           "signature": None, "currency": None, "other": {}},
+            "escalations": [],
+            "defaults": [],
+            "unknowns": ["No model was available: parameters were not extracted from the answers; "
+                         "the rules above are the people's own sentences."]}
+
+
+def discover(world, storage: Storage, llm: LLM | None, *, order_id: str, product_id: str,
+             request_text: str = "", max_questions: int = 60, follow_ups: int = 10) -> dict:
+    view = world.view()
+    personas = _personas(view)
+    if not personas:
+        raise RuntimeError("view() listed no people to interview")
+    brief = _brief(view, request_text)
+    qa: list[dict] = []
+
+    _ask_all(world, storage, order_id, plan_questions(llm, brief, personas, max_questions), qa)
+
+    if llm is not None and follow_ups:
+        try:
+            out = llm.complete_json(FOLLOW_SYSTEM, json.dumps(
+                {"request": brief, "interview": [{"persona": r["persona"], "q": r["q"], "a": r["a"][:500]}
+                                                 for r in qa],
+                 "max_questions": follow_ups,
+                 "format": {"questions": [{"persona_id": "id", "question": "text"}]}}))
+            ids = {p["id"] for p in personas}
+            extra = [(q["persona_id"], q["question"].strip()[:480])
+                     for q in (out.get("questions") if isinstance(out, dict) else out) or []
+                     if isinstance(q, dict) and q.get("persona_id") in ids and q.get("question")]
+            _ask_all(world, storage, order_id, extra[:follow_ups], qa)
+        except Exception as e:
+            log.warning("follow-up round skipped: %s", e)
+
+    mold_body = None
+    if llm is not None:
+        try:
+            mold_body = llm.complete_json(MOLD_SYSTEM, json.dumps(
+                {"request": brief, "interview": qa}), max_tokens=4000)
+            if not isinstance(mold_body, dict) or not mold_body.get("rules"):
+                raise ValueError("model mold has no rules")
+        except Exception as e:
+            log.warning("model mold failed (%s); using the plain mold", e)
+            mold_body = None
+    if mold_body is None:
+        mold_body = _fallback_mold(product_id, brief, qa)
+
+    for r in mold_body.get("rules", []):          # every rule must name its source
+        r.setdefault("source", "unknown")
+    mold = {
+        "schema_version": 2, "product_id": product_id, "version": 1,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "parent_version": None,
+        "built_with": {"model": llm.model if llm else None, "questions_asked": len(qa)},
+        **mold_body,
+    }
+    storage.save_mold(product_id, 1, mold)
+    return mold

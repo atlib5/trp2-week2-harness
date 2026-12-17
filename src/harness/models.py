@@ -53,6 +53,7 @@ class SubmitOrderInput(BaseModel):
     request_text: str | None = None
     world: dict[str, Any] | None = None
     virtual_now: str | None = None
+    model_gateway: dict[str, Any] | None = None   # metered model service (optional)
 
 
 class SubmitOrderOutput(_ContractOut):
