@@ -92,6 +92,10 @@ class Storage:
         except Exception:
             pass   # archiving must never block a run
 
+    def has_other_runs(self, run_id: str) -> bool:
+        row = self.conn.execute("SELECT 1 FROM orders WHERE run_id != ? LIMIT 1", (run_id,)).fetchone()
+        return row is not None
+
     def delete_order(self, order_id: str) -> None:
         self.conn.execute("DELETE FROM runs WHERE order_id = ?", (order_id,))
         self.conn.execute("DELETE FROM orders WHERE order_id = ?", (order_id,))

@@ -58,7 +58,7 @@ def desk(tmp_path, actions, threshold=25000, world=None, db="d.db"):
 
 
 def call(tool, **args):
-    return {"action": "call", "tool": tool, "args": args}
+    return {"action": "call", "tool": tool, "args": args, "rule": "R1"}
 
 
 FIN = {"action": "finish", "status": "handled", "summary": "done"}
@@ -161,3 +161,19 @@ def test_catalog_marks_writes_and_hides_the_key_param():
     c = Catalog(TOOLS)
     assert c.tools["payments_refund"]["write"] and not c.tools["helpdesk_get_ticket"]["write"]
     assert "idempotency_key" not in c.render() and c.approval_tool() == "teamchat_request_approval"
+
+
+def test_a_money_action_without_a_valid_rule_id_is_refused(tmp_path):
+    d, w, llm = desk(tmp_path, [{**call("payments_refund", order_id="O1", amount=1000), "rule": None},
+                                {**call("payments_refund", order_id="O1", amount=1000), "rule": "R9"},
+                                {**call("payments_refund", order_id="O1", amount=1000), "rule": "R1"}, FIN])
+    d.handle(*EV)
+    assert len(writes(w, "payments_refund")) == 1                    # only the call that cited a real rule ran
+    assert "must cite the id of the rule" in llm.seen[1][1]
+
+
+def test_catalog_shows_allowed_values():
+    c = Catalog([{"name": "helpdesk_set_status", "description": "s", "inputSchema": {
+        "properties": {"ticket_id": {"type": "string"}, "status": {"type": "string", "enum": ["open", "solved"]},
+                       "idempotency_key": {"type": "string"}}, "required": ["ticket_id", "status", "idempotency_key"]}}])
+    assert "status:string{open|solved}" in c.render()

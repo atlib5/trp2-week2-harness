@@ -248,3 +248,18 @@ async def test_order_status_answers_while_deliver_is_slow(storage, monkeypatch):
         stop = True
         await hb
     assert max_gap < 0.5, f"event loop was blocked for {max_gap:.2f}s by a slow delivery"
+
+
+def test_a_new_scenario_run_archives_and_clears_the_previous_one(storage, tmp_path, monkeypatch):
+    from harness.factory.submit_order import submit_order
+    monkeypatch.chdir(tmp_path)
+    base = dict(kind="new_product", client_name="c", request_text="t", virtual_now="2026-01-01T00:00:00Z",
+                world={"mcp_url": "https://x", "factory_token": "f", "app_token": "a"})
+    submit_order(storage, {**base, "order_id": "halden-order-1", "run_id": "run-A"})
+    storage.record_delivery(request_id="TK-1", product_id="p", kind="ticket.created", virtual_now=None,
+                            payload={"ticket_id": "TK-1"}, served_by_version=1, status="handled",
+                            summary="old answer", response={}, duration_ms=1)
+    out = submit_order(storage, {**base, "order_id": "other-order", "run_id": "run-B"})   # different id AND run
+    assert out.message == "queued"
+    assert storage.get_delivery("TK-1") is None                      # the old answer can no longer be replayed
+    assert (tmp_path / "data" / "archive").exists()                  # but it was kept as evidence

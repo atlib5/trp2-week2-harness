@@ -33,6 +33,20 @@ for r in c.execute("select virtual_now, payload_json, kind, status, served_by_ve
         tid = "?"
     print(f"{str(r['virtual_now'])[5:16]:12s} {str(tid):8s} v{r['v']} {r['status']:9s} {r['s']}")
 
+print("\n=== GENERIC APP: what the model did, step by step (scope=genstep) ===")
+for r in c.execute("select key, response_json from idempotency where scope='genstep' order by created_at, key"):
+    try:
+        step = json.loads(r["response_json"])
+    except Exception:
+        continue
+    a = step.get("action") or {}
+    obs = step.get("observation") or {}
+    if a.get("action") == "finish":
+        print(f"{r['key'][:44]:44s} FINISH {a.get('status')}: {str(a.get('summary'))[:110]}")
+    else:
+        state = "ok" if obs.get("ok") else "ERR " + str(obs.get("error"))[:90]
+        print(f"{r['key'][:44]:44s} {a.get('tool')} {json.dumps(a.get('args'))[:70]} rule={a.get('rule')} -> {state}")
+
 print("\n=== WORLD SAMPLES ===")
 if not SAMPLES.exists():
     print("no data/world_samples.jsonl")
