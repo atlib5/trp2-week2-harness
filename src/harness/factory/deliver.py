@@ -14,6 +14,7 @@ shape. Once the deployer exists, the "no live app" branch is replaced.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import threading
 import time
@@ -24,6 +25,12 @@ from ..storage import Storage
 from ..traffic import route_delivery
 
 log = logging.getLogger(__name__)
+
+_pending: set[str] = set()          # request_ids being finished in the background
+_pending_lock = threading.Lock()
+CHANGE_HOLD_S = 40.0                # max wait for a change order's new version
+_BG_ATTEMPTS = 60                   # ~5 minutes of background retries
+_BG_PAUSE_S = 5.0
 
 _guard = threading.Lock()
 _inflight: dict[str, list] = {}  # request_id -> [lock, waiters]
@@ -44,6 +51,86 @@ def _request_lock(request_id: str):
             entry[1] -= 1
             if entry[1] == 0:
                 _inflight.pop(request_id, None)
+
+
+def _parse_ts(v: Any):
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def _same_event(kind: str, a: dict, b: dict) -> bool:
+    """Is `b` a re-delivery of the event `a` (same ticket / same decision)?"""
+    if kind == "ticket.created":
+        return a == b or (a.get("ticket_id") is not None and a == b)
+    if kind == "approval.decided":
+        return (a.get("approval_id") is not None
+                and a.get("approval_id") == b.get("approval_id")
+                and a.get("decision") == b.get("decision"))
+    return False
+
+
+def _prior_equivalent(storage: Storage, product_id: str, kind: str, inner: dict):
+    """First answer to an identical earlier event, so a re-delivery under a new
+    request_id returns the SAME answer and causes no new side effects."""
+    if kind not in ("ticket.created", "approval.decided"):
+        return None
+    for row in storage.deliveries_of_kind(product_id, kind):
+        try:
+            prev = json.loads(row["payload_json"])
+        except Exception:
+            continue
+        if isinstance(prev, dict) and _same_event(kind, prev, inner):
+            return row
+    return None
+
+
+def _hold_for_change(storage: Storage, product_id: str, virtual_now: str | None) -> None:
+    """A delivery dated AFTER a change order must be served by the new version.
+    If the new version is still being built, wait for it (bounded) instead of
+    answering with the old policy."""
+    deadline = time.monotonic() + CHANGE_HOLD_S
+    now_dt = _parse_ts(virtual_now)
+    if now_dt is None:
+        return
+    while time.monotonic() < deadline:
+        ch = storage.latest_change_order(product_id)
+        if not ch or ch["state"] in ("live", "failed"):
+            return
+        ch_dt = _parse_ts(ch.get("virtual_now"))
+        if ch_dt is None or now_dt < ch_dt:
+            return          # this delivery predates the change
+        time.sleep(0.5)
+
+
+def _finish_in_background(storage: Storage, *, request_id: str, product_id: str,
+                          kind: str, virtual_now: str, inner: dict) -> None:
+    """The world was down for the whole per-delivery budget. Retry until it
+    recovers; every write carries a stable idempotency key, so this is safe."""
+    def run() -> None:
+        try:
+            for _ in range(_BG_ATTEMPTS):
+                time.sleep(_BG_PAUSE_S)
+                routed = route_delivery(storage, product_id=product_id, request_id=request_id,
+                                        kind=kind, virtual_now=virtual_now, payload=inner)
+                if not routed.get("transient"):
+                    storage.record_delivery(
+                        request_id=request_id, product_id=product_id, kind=kind,
+                        virtual_now=virtual_now, payload=inner,
+                        served_by_version=routed["served_by_version"], status=routed["status"],
+                        summary=routed["summary"],
+                        response={"status": routed["status"], "summary": routed["summary"]},
+                        duration_ms=0)
+                    log.info("background delivery done request_id=%s: %s", request_id, routed["summary"])
+                    return
+            log.error("background delivery gave up request_id=%s", request_id)
+        finally:
+            with _pending_lock:
+                _pending.discard(request_id)
+
+    threading.Thread(target=run, daemon=True, name=f"bg-{request_id[:12]}").start()
 
 
 def deliver(storage: Storage, payload: dict[str, Any]) -> DeliverOutput:
@@ -81,6 +168,30 @@ def _deliver_locked(storage: Storage, payload: dict[str, Any]) -> DeliverOutput:
             summary=existing["summary"],
         )
 
+    with _pending_lock:
+        still_pending = request_id in _pending
+    if still_pending:
+        return DeliverOutput(request_id=request_id, status="deferred",
+                             served_by_version=None,
+                             summary="accepted; finishing in the background")
+
+    if product_id and isinstance(inner, dict):
+        prior = _prior_equivalent(storage, product_id, kind or "", inner)
+        if prior is not None:
+            log.info("deliver: re-delivery of an earlier event, returning the first answer "
+                     "request_id=%s (first=%s)", request_id, prior["request_id"])
+            storage.record_delivery(
+                request_id=request_id, product_id=product_id, kind=kind or "",
+                virtual_now=virtual_now, payload=inner,
+                served_by_version=prior["served_by_version"], status=prior["status"],
+                summary=prior["summary"],
+                response={"status": prior["status"], "summary": prior["summary"]},
+                duration_ms=int((time.monotonic() - t0) * 1000))
+            return DeliverOutput(request_id=request_id, status=prior["status"],
+                                 served_by_version=prior["served_by_version"],
+                                 summary=prior["summary"])
+        _hold_for_change(storage, product_id, virtual_now)
+
     if not product_id:
         result = DeliverOutput(
             request_id=request_id,
@@ -110,7 +221,17 @@ def _deliver_locked(storage: Storage, payload: dict[str, Any]) -> DeliverOutput:
             # so Sim Hours' one retry with the same request_id really re-runs it.
             log.warning("deliver: transient failure not cached request_id=%s: %s",
                         request_id, result.summary)
-            return result
+            if "no live version" in (result.summary or ""):
+                return result
+            # World/app unavailable beyond the per-delivery budget: answer now,
+            # finish later (idempotent), instead of missing the deadline.
+            with _pending_lock:
+                _pending.add(request_id)
+            _finish_in_background(storage, request_id=request_id, product_id=product_id,
+                                  kind=kind or "", virtual_now=virtual_now or "", inner=inner)
+            return DeliverOutput(request_id=request_id, status="deferred",
+                                 served_by_version=result.served_by_version,
+                                 summary="accepted; world unavailable, finishing in the background")
 
     duration_ms = int((time.monotonic() - t0) * 1000)
     storage.record_delivery(

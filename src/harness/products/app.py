@@ -45,7 +45,12 @@ def create_app() -> FastAPI:
     storage = Storage(conn)
 
     # Live app only uses app-scope tools. factory_token is empty by design.
-    world = WorldClient(world_url, factory_token="", app_token=world_app_token)
+    world = WorldClient(world_url, factory_token="", app_token=world_app_token,
+                        timeout=15.0, retry_budget_s=20.0, backoff_base=0.3, backoff_cap=2.0)
+    # Real world speaks cents / order_id / *_line tools; the adapter translates.
+    # Against the fake test world (no tools/list) this returns the client as is.
+    from ..world_adapter import RealWorld
+    world = RealWorld.maybe(world)
     policy = get_policy(policy_version)
     desk = RefundDesk(world, storage, policy, product_id)
 
@@ -66,26 +71,28 @@ def create_app() -> FastAPI:
 
     @app.post("/handle")
     def handle(request_body: dict[str, Any]):
-        """Deliver one request. Sync route — FastAPI runs in threadpool."""
+        """Deliver one request. Sync route: FastAPI runs it in a threadpool."""
+        from ..world_client import request_deadline
+
         request_id = request_body.get("request_id", "")
         kind = request_body.get("kind", "")
         virtual_now = request_body.get("virtual_now", "")
         payload = request_body.get("payload") or {}
 
         try:
-            if kind == "ticket.created":
-                result = desk.handle_ticket_created(
-                    payload, virtual_now, request_id
-                )
-            elif kind == "approval.decided":
-                result = desk.handle_approval_decided(
-                    payload, virtual_now, request_id
-                )
-            else:
-                result = {
-                    "status": "rejected",
-                    "summary": f"unsupported kind: {kind}",
-                }
+            # Short per-delivery retry budget: the front door answers `deferred`
+            # and finishes in the background if the world is still down.
+            with request_deadline(22.0):
+                if kind == "ticket.created":
+                    result = desk.handle_ticket_created(payload, virtual_now, request_id)
+                elif kind == "approval.decided":
+                    result = desk.handle_approval_decided(payload, virtual_now, request_id)
+                elif kind.startswith("schedule."):
+                    # Scheduled jobs (packing/weekly/daily): nothing for a refund desk.
+                    result = {"status": "handled",
+                              "summary": f"no scheduled work for refund desk ({kind})"}
+                else:
+                    result = {"status": "rejected", "summary": f"unsupported kind: {kind}"}
         except Exception as e:
             log.exception("handle error: %s", e)
             return JSONResponse(

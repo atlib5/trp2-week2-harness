@@ -136,6 +136,37 @@ class Dispatcher:
             return _deliver(self.storage, args).model_dump()
         raise ValueError(f"unknown tool: {tool}")
 
+    def _webhook(self, item: dict) -> dict:
+        """World -> app events over the relay (approval.decided, refund.settled).
+
+        approval.decided is routed to the live app exactly like a delivery, with
+        a request_id derived from the webhook/approval id so a repeated event is
+        answered from cache and never pays twice.
+        """
+        log.info("webhook item: %s", json.dumps(item, default=str)[:400])
+        body = item.get("body") if isinstance(item.get("body"), dict) else item
+        if isinstance(body, str):
+            try:
+                body = json.loads(body)
+            except Exception:
+                body = {}
+        etype = body.get("type") or item.get("type") or item.get("event")
+        data = body.get("data") or item.get("data") or {}
+        if etype != "approval.decided" or not isinstance(data, dict):
+            return {"received": True}   # refund.settled etc.: nothing to do
+        row = self.storage.conn.execute(
+            "SELECT product_id FROM releases WHERE is_live = 1 LIMIT 1").fetchone()
+        if not row:
+            raise RuntimeError("approval.decided but no live release")
+        wid = item.get("webhook_id") or item.get("id") or body.get("id")
+        req_id = f"hook:{wid}" if wid else f"hook:{data.get('approval_id')}:{data.get('decision')}"
+        out = _deliver(self.storage, {
+            "product_id": row["product_id"], "request_id": req_id,
+            "kind": "approval.decided",
+            "virtual_now": body.get("timestamp") or item.get("virtual_now") or "",
+            "payload": data})
+        return {"received": True, "status": out.status}
+
     def handle(self, item: dict) -> dict:
         kind = item.get("kind")
         if kind in ("health", "probe"):
@@ -143,16 +174,13 @@ class Dispatcher:
         if kind == "call":
             return self.call(item.get("tool") or "", item.get("args") or {})
         if kind == "webhook":
-            # TODO(Phase 8): approval.decided / refund.settled over relay.
-            log.info("webhook item received (not yet wired): %s",
-                     json.dumps(item)[:300])
-            return {"received": True}
+            return self._webhook(item)
         raise ValueError(f"unknown item kind: {kind}")
 
 
 class RelayWorker:
     def __init__(self, mcp: RelayMcp, dispatcher: Dispatcher,
-                 *, pollers: int = 2, workers: int = 8, wait_s: int = 20):
+                 *, pollers: int = 2, workers: int = 8, wait_s: int = 15):
         self.mcp, self.d = mcp, dispatcher
         self.pollers, self.wait_s = pollers, wait_s
         self.pool = ThreadPoolExecutor(max_workers=workers,
@@ -177,12 +205,17 @@ class RelayWorker:
             log.exception("handler failed for %s", mid)
             reply = {"message_id": mid,
                      "error": {"code": "handler_error", "message": str(e)[:200]}}
-        try:
-            status = self.mcp.tool("endpoint_reply", reply)
-            log.info("replied %s kind=%s tool=%s -> %s", mid, item.get("kind"),
-                     item.get("tool"), status)
-        except Exception:
-            log.exception("endpoint_reply failed for %s", mid)
+        # A lost reply means a lost delivery, so retry the reply a few times.
+        for attempt in range(1, 4):
+            try:
+                status = self.mcp.tool("endpoint_reply", reply)
+                log.info("replied %s kind=%s tool=%s -> %s", mid, item.get("kind"),
+                         item.get("tool"), status)
+                return
+            except Exception:
+                log.warning("endpoint_reply attempt %d failed for %s", attempt, mid)
+                self._stop.wait(0.5 * attempt)
+        log.error("endpoint_reply gave up for %s", mid)
 
     def _poll_loop(self) -> None:
         while not self._stop.is_set():
@@ -201,6 +234,13 @@ class RelayWorker:
                     log.info("duplicate offer %s ignored (already handled)", mid)
                     continue
                 self.pool.submit(self._process, item)
+            except httpx.TimeoutException:
+                log.debug("long-poll timed out; polling again")
+            except httpx.TransportError as e:
+                # The relay sometimes closes an idle long-poll; just poll again.
+                log.warning("relay closed the connection (%s); polling again",
+                            type(e).__name__)
+                self._stop.wait(1)
             except Exception:
                 log.exception("poll loop error; retrying in 2s")
                 self._stop.wait(2)

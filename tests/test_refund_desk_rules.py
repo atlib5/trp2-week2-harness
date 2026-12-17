@@ -167,7 +167,9 @@ def setup_world(order, ticket_text="", customer_email="c@example.com"):
 # ---------- Pure helper tests ----------
 
 def test_days_since():
-    assert _days_since("2026-12-01T00:00:00Z", "2026-12-14T00:00:00Z") == 13
+    assert _days_since("2026-12-01T00:00:00Z", "2026-12-14T13:00:00Z") == 13   # Mon 08:00 ET
+    # Tue 20:00 ET is already Wed 01:00Z, but it is still the same shop day.
+    assert _days_since("2026-12-01", "2026-12-15T01:00:00Z") == 13
 
 
 def test_kit_part_price_e9():

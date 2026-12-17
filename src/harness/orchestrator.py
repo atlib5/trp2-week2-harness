@@ -101,6 +101,10 @@ def run_new_product(
         _set_state(storage, order_id, "failed", "discovery_failed", note=str(e))
         raise
 
+    # A new product always starts at v1. A previous (failed or finished) run in
+    # the same database may have left a release row behind; clear it.
+    storage.reset_releases(product_id)
+
     # ---- 2. Build (deploy the app subprocess on a port, not live yet) ----
     _set_state(storage, order_id, "building", "implement")
     stage_id = storage.stage_run_start(run_id, product_id, "build")

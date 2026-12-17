@@ -35,7 +35,7 @@ def route_delivery(
     kind: str,
     virtual_now: str,
     payload: dict[str, Any],
-    timeout: float = 100.0,  # under the 120 s Halden deadline
+    timeout: float = 45.0,  # the live app caps its own retries at ~22 s
     client_factory: Callable[[], httpx.Client] | None = None,
 ) -> dict[str, Any]:
     """Route one delivery to the live version of `product_id`.

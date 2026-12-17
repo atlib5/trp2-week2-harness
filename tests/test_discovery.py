@@ -75,7 +75,7 @@ def test_discover_halden_records_questions(tmp_path):
     assert mold["product_id"] == HALDEN_PRODUCT_ID
     assert mold["version"] == 1
 
-    qs = storage.get_questions("O1")
+    qs = [q for q in storage.get_questions("O1") if q["persona_id"] != "policy_page"]
     total_expected = sum(len(q) for q in HALDEN_QUESTIONS.values())
     assert len(qs) == total_expected
     # All personas answered

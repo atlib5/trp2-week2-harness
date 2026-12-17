@@ -42,12 +42,28 @@ def resolve_commit_sha(value: str | None = None) -> str:
             _sha_cache = "0000000"
     return _sha_cache
 
+import contextvars
+import contextlib
 import json
+import os
 import threading
 import time
 from typing import Any, Callable
 
 import httpx
+
+
+_DEADLINE: contextvars.ContextVar = contextvars.ContextVar("world_deadline", default=None)
+
+
+@contextlib.contextmanager
+def request_deadline(seconds: float):
+    """Cap total retry time of every world call made inside this block."""
+    tok = _DEADLINE.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        _DEADLINE.reset(tok)
 
 
 class WorldError(Exception):
@@ -101,7 +117,56 @@ class WorldClient:
         text = str(err).lower()
         return any(k in text for k in ("503", "502", "504", "unavailable", "temporar", "overloaded"))
 
+    # ---------- recording (to learn the REAL world's shapes) ----------
+
+    _RECORDED_PREFIXES = ("helpdesk_", "payments_", "teamchat_", "policy_",
+                          "orders_", "subscription_", "kitchen_", "view",
+                          "ask_person", "mark_", "report_")
+
+    def _record(self, name: str, arguments: dict, outcome: Any, ok: bool) -> None:
+        """Append a redacted sample of a service call to data/world_samples.jsonl.
+
+        Best effort and size-capped; never raises. Tokens are never written.
+        """
+        try:
+            if not name.startswith(self._RECORDED_PREFIXES):
+                return
+            path = _Path(os.environ.get("HARNESS_SAMPLES", "data/world_samples.jsonl"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists() and path.stat().st_size > 1_500_000:
+                return
+            rec = {"tool": name, "args": arguments, "ok": ok,
+                   "result": str(outcome)[:6000] if not ok else outcome}
+            line = json.dumps(rec, default=str)
+            if len(line) > 12000:   # never write a truncated (invalid) JSON line
+                rec["result"] = str(rec["result"])[:6000]
+                line = json.dumps(rec, default=str)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception:
+            pass
+
+    def tools_list(self, *, token: str) -> list[dict]:
+        """MCP tools/list for one token (what this token may call, with schemas)."""
+        resp = self._client.post(
+            self.mcp_url,
+            json={"jsonrpc": "2.0", "id": 0, "method": "tools/list", "params": {}},
+            headers={"Authorization": f"Bearer {token}",
+                     "Content-Type": "application/json"},
+        )
+        resp.raise_for_status()
+        return ((resp.json().get("result") or {}).get("tools")) or []
+
     def _call(self, name: str, arguments: dict[str, Any], *, token: str) -> Any:
+        try:
+            out = self._call_raw(name, arguments, token=token)
+        except Exception as e:
+            self._record(name, arguments, e, ok=False)
+            raise
+        self._record(name, arguments, out, ok=True)
+        return out
+
+    def _call_raw(self, name: str, arguments: dict[str, Any], *, token: str) -> Any:
         """One world tool call. Retries 502/503/504/429, timeouts and connection
         errors with exponential backoff until retry_budget_s is spent. Safe for
         money calls because every one carries a stable idempotency_key."""
@@ -116,6 +181,7 @@ class WorldClient:
         }
         waited = 0.0
         attempt = 0
+        started = time.monotonic()
         while True:
             try:
                 resp = self._client.post(
@@ -134,17 +200,24 @@ class WorldClient:
                     if self._is_transient_error(data["error"]):
                         raise _Transient(f"{name}: {data['error']}")
                     raise WorldError(f"{name}: {data['error']}")
+                payload = self._unwrap(name, self._extract(data.get("result") or {}))
                 break
             except (httpx.TransportError, _Transient) as e:
                 attempt += 1
                 delay = min(self.backoff_cap, self.backoff_base * (2 ** (attempt - 1)))
-                if waited + delay > self.retry_budget_s:
+                dl = _DEADLINE.get()
+                limit = self.retry_budget_s if dl is None else min(
+                    self.retry_budget_s, max(0.0, dl - started))
+                if (time.monotonic() - started) + delay > limit:
                     raise WorldError(
                         f"{name}: gave up after {attempt} attempts: {e}"
                     ) from e
                 waited += delay
                 self._sleep(delay)
-        result = data.get("result") or {}
+        return payload
+
+    @staticmethod
+    def _extract(result: dict) -> Any:
         if result.get("structuredContent") is not None:
             return result["structuredContent"]
         content = result.get("content")
@@ -156,6 +229,25 @@ class WorldClient:
                 except Exception:
                     return {"text": text}
         return result
+
+    def _unwrap(self, name: str, out: Any) -> Any:
+        """The real world answers HTTP 200 for everything and puts the verdict in
+        an envelope: {"ok", "data": {"response": ...}, "error": {"code","message"}}.
+        A tool error must raise (never look like success); 503-style errors are
+        retried with the same idempotency key by the caller's loop."""
+        if not (isinstance(out, dict) and "ok" in out and ("data" in out or "error" in out)):
+            return out  # plain payload (fake world / older shape)
+        err = out.get("error")
+        if out.get("ok") is False or err:
+            err = err if isinstance(err, dict) else {"message": str(err)}
+            text = f"{name}: {err.get('code')}: {err.get('message')}"
+            if self._is_transient_error(text):
+                raise _Transient(text)
+            raise WorldError(text)
+        data = out.get("data")
+        if isinstance(data, dict) and "response" in data and "tool" in data:
+            return data["response"]
+        return data
 
     # ---------- factory-token tools ----------
 

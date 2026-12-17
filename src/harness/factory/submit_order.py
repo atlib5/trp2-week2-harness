@@ -37,6 +37,17 @@ def submit_order(storage: Storage, payload: dict[str, Any]) -> SubmitOrderOutput
 
     # Idempotency: same order_id twice = one order.
     existing = storage.get_order(inp.order_id)
+    if existing is not None and existing.get("run_id") != inp.run_id:
+        # Same order id, different run: Sim Hours reuses ids between runs.
+        # This is a NEW order, not a duplicate.
+        log.info(
+            "submit_order: order_id=%s reused by new run %s (old run %s); resetting",
+            inp.order_id, inp.run_id, existing.get("run_id"),
+        )
+        if inp.kind == "new_product":
+            storage.reset_for_new_run(inp.run_id)
+        storage.delete_order(inp.order_id)
+        existing = None
     if existing is not None:
         log.info("submit_order: duplicate order_id=%s", inp.order_id)
         return SubmitOrderOutput(

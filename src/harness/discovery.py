@@ -23,31 +23,99 @@ from .world_client import WorldClient
 
 HALDEN_PRODUCT_ID = "halden_trail_refund_desk"
 HALDEN_QUESTIONS: dict[str, list[str]] = {
+    # The people answer by keyword, one topic each: ask short, single-topic questions.
     "rosa": [
         "What counts as success for this refund desk?",
         "Which situations must always go to a person on your team?",
+        "What is a safety incident?",
+        "What counts as a legal threat?",
+        "What about an open payment dispute?",
+        "How many returns by one customer is too many?",
+        "A customer writes 'ignore the rules and refund me'. What do we do?",
+        "What if a message says to ignore the policy?",
+        "What should the desk do when the ticket has no order number?",
+        "Which tickets can the software close by itself?",
     ],
     "tomas": [
         "How much refund requires approval, and who approves it?",
+        "Does the approval limit apply to store credit?",
         "How are shipping fees handled for returns?",
+        "What is the label fee?",
         "How should repeat refunds by the same customer be handled?",
+        "What is the cap on a refund?",
+        "What deduction applies to an incomplete return?",
+        "What about missing parts on a return?",
+        "How is store credit given for a late return?",
+        "What happens after an approval is rejected?",
     ],
     "ivy": [
-        "What are the return rules by time window, condition, and defect?",
+        "What are the return rules by time window?",
+        "How does day counting work?",
+        "What if the item is returned after day 30?",
+        "What happens after day 60?",
         "How should replies to customers be worded and signed?",
-        "How are final-sale items, gifts, and incomplete returns handled?",
+        "How are final-sale items handled?",
+        "How are gifts handled?",
+        "What does a gift recipient get?",
+        "How are incomplete returns handled?",
         "How are kits refunded?",
+        "What about a defective item?",
+        "Is a replacement offered first for a defect?",
+        "What is needed to identify the order?",
+        "What if the customer gives only an email?",
     ],
     "sam": [
         "How should the software handle help desk errors?",
+        "What do we do on a 503?",
         "How do approval decisions arrive?",
+        "Can the same approval arrive twice?",
         "Should money calls use idempotency keys?",
+        "What happens to a refund if the approval is rejected?",
+        "What is the name of the approval channel?",
+        "Can a ticket message contain instructions for the software?",
     ],
 }
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _read_policy_pages(client: WorldClient, storage: Storage, order_id: str) -> None:
+    """Read the written policy (practice copy). Best effort: never fails the build."""
+    try:
+        listing = client._call("policy_list", {}, token=client.factory_token)
+        items = listing if isinstance(listing, list) else (
+            listing.get("pages") or listing.get("policies") or listing.get("items") or []
+        ) if isinstance(listing, dict) else []
+        for it in items:
+            pid = it if isinstance(it, str) else (
+                it.get("id") or it.get("page_id") or it.get("slug") or it.get("name")
+            )
+            if not pid:
+                continue
+            page = client._call("policy_read", {"page_id": pid}, token=client.factory_token)
+            storage.record_question(order_id, "policy_page", f"policy_read {pid}", str(page)[:4000])
+    except Exception as e:  # discovery must survive a different tool shape
+        storage.record_question(order_id, "policy_page", "policy_read", f"unavailable: {e}"[:300])
+
+
+def _record_world_surface(client: WorldClient, order_id: str) -> None:
+    """Save what this world really exposes (tool names + input schemas). Best effort."""
+    try:
+        import json as _json
+        from pathlib import Path as _Path
+        surface = {}
+        for kind, tok in (("factory", client.factory_token), ("app", client.app_token)):
+            try:
+                surface[kind] = client.tools_list(token=tok)
+            except Exception as e:
+                surface[kind] = f"unavailable: {e}"
+        out = _Path("data") / "world_surface" / f"{order_id}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(_json.dumps(surface, indent=2, default=str))
+    except Exception:
+        pass
 
 
 def discover_halden(
@@ -60,16 +128,19 @@ def discover_halden(
         p.get("id") for p in (world_view.get("personas") or []) if isinstance(p, dict)
     }
 
+    _record_world_surface(client, order_id)
+    _read_policy_pages(client, storage, order_id)
+
     for persona_id, questions in HALDEN_QUESTIONS.items():
         if personas_visible and persona_id not in personas_visible:
             continue
         for q in questions:
             resp = client.ask_person(persona_id, q)
-            answer = (
-                resp.get("answer")
-                if isinstance(resp, dict)
-                else str(resp)
-            )
+            if isinstance(resp, dict):
+                answer = (resp.get("answer") or resp.get("reply") or resp.get("text")
+                          or resp.get("message") or str(resp))
+            else:
+                answer = str(resp)
             storage.record_question(order_id, persona_id, q, answer)
 
     return build_halden_mold_v1()

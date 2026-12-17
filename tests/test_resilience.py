@@ -104,18 +104,74 @@ def test_money_retry_reuses_same_idempotency_key():
 PAYLOAD = {"product_id": "p", "request_id": "r1", "kind": "ticket.created", "payload": {}}
 
 
-def test_transient_failure_not_cached_so_retry_reruns(storage, monkeypatch):
+@pytest.fixture(autouse=True)
+def _isolate_background(monkeypatch):
+    """Background completion is global state: keep it fast and isolated per test."""
+    monkeypatch.setattr(deliver_mod, "_BG_PAUSE_S", 0.01)
+    with deliver_mod._pending_lock:
+        deliver_mod._pending.clear()
+    yield
+    with deliver_mod._pending_lock:
+        deliver_mod._pending.clear()
+
+
+def test_transient_failure_is_answered_deferred_then_finished_in_background(storage, monkeypatch):
     results = iter([
         {"status": "rejected", "served_by_version": 1, "summary": "HTTP 503", "transient": True},
         {"status": "handled", "served_by_version": 1, "summary": "refunded $172.00"},
     ])
     monkeypatch.setattr(deliver_mod, "route_delivery", lambda *a, **k: next(results))
     first = deliver(storage, dict(PAYLOAD))
-    assert first.status == "rejected"
-    assert storage.get_delivery("r1") is None          # not cached
-    second = deliver(storage, dict(PAYLOAD))
-    assert second.status == "handled"                   # real re-run
-    assert storage.get_delivery("r1")["status"] == "handled"
+    assert first.status == "deferred"                  # answered at once, within the deadline
+    assert storage.get_delivery("r1") is None          # the failure itself is not cached
+    for _ in range(200):                               # background finishes the real work
+        row = storage.get_delivery("r1")
+        if row:
+            break
+        time.sleep(0.02)
+    assert row and row["status"] == "handled" and row["summary"] == "refunded $172.00"
+
+
+def test_redelivery_under_new_request_id_returns_first_answer_without_rerouting(storage, monkeypatch):
+    n = {"c": 0}
+
+    def route(*a, **k):
+        n["c"] += 1
+        return {"status": "handled", "served_by_version": 1, "summary": "refunded $172.00"}
+
+    monkeypatch.setattr(deliver_mod, "route_delivery", route)
+    body = {"product_id": "p", "kind": "ticket.created", "payload": {"ticket_id": "TK-1", "order_id": "O1"}}
+    a = deliver(storage, {**body, "request_id": "first"})
+    b = deliver(storage, {**body, "request_id": "again-with-new-id"})
+    assert n["c"] == 1                                  # the app was not asked again
+    assert (b.status, b.summary) == (a.status, a.summary)
+    assert storage.get_delivery("again-with-new-id")["summary"] == "refunded $172.00"
+    # a different ticket is NOT mistaken for a re-delivery
+    deliver(storage, {**body, "request_id": "x", "payload": {"ticket_id": "TK-2", "order_id": "O2"}})
+    assert n["c"] == 2
+
+
+def test_delivery_after_change_waits_for_new_version(storage, monkeypatch):
+    storage.create_order(order_id="chg", run_id="r", kind="change", product_id="p",
+                         virtual_now="2026-12-14T15:00:00Z")
+    monkeypatch.setattr(deliver_mod, "CHANGE_HOLD_S", 5.0)
+    seen = {}
+
+    def route(*a, **k):
+        seen["state"] = storage.latest_change_order("p")["state"]
+        return {"status": "handled", "served_by_version": 2, "summary": "ok"}
+
+    monkeypatch.setattr(deliver_mod, "route_delivery", route)
+    threading.Timer(0.6, lambda: storage.update_order("chg", state="live")).start()
+    deliver(storage, {"product_id": "p", "request_id": "late", "kind": "ticket.created",
+                      "virtual_now": "2026-12-14T16:00:00Z", "payload": {"ticket_id": "T9"}})
+    assert seen["state"] == "live"                      # waited for v2
+    # a delivery dated BEFORE the change is not held
+    storage.update_order("chg", state="building")
+    t0 = time.monotonic()
+    deliver(storage, {"product_id": "p", "request_id": "early", "kind": "ticket.created",
+                      "virtual_now": "2026-12-14T14:00:00Z", "payload": {"ticket_id": "T8"}})
+    assert time.monotonic() - t0 < 1.0
 
 
 def test_final_result_is_cached_including_deferred(storage, monkeypatch):

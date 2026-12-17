@@ -57,6 +57,23 @@ class Storage:
         self.conn = conn
 
     # ---------- orders ----------
+    def reset_for_new_run(self, keep_run_id: str) -> None:
+        """Sim Hours reuses order/request ids in every run of a scenario.
+
+        When a new run starts, forget everything that belonged to earlier runs
+        (orders, deliveries, idempotency keys, approvals, releases) so cached
+        answers from an old world can never be replayed into the new one.
+        The ledger (stage_runs, questions, molds) is kept as history.
+        """
+        for table in ("deliveries", "idempotency", "approval_requests", "releases"):
+            self.conn.execute(f"DELETE FROM {table}")
+        self.conn.execute("DELETE FROM runs WHERE run_id != ?", (keep_run_id,))
+        self.conn.execute("DELETE FROM orders WHERE run_id != ?", (keep_run_id,))
+
+    def delete_order(self, order_id: str) -> None:
+        self.conn.execute("DELETE FROM runs WHERE order_id = ?", (order_id,))
+        self.conn.execute("DELETE FROM orders WHERE order_id = ?", (order_id,))
+
     def get_order(self, order_id: str) -> dict | None:
         row = self.conn.execute(
             "SELECT * FROM orders WHERE order_id = ?", (order_id,)
@@ -159,6 +176,10 @@ class Storage:
             (product_id, version, commit_sha, port, is_live, notes, now_iso()),
         )
 
+    def reset_releases(self, product_id: str) -> None:
+        """A new_product order starts at v1: drop leftovers from earlier runs."""
+        self.conn.execute("DELETE FROM releases WHERE product_id = ?", (product_id,))
+
     def get_live_release(self, product_id: str) -> dict | None:
         row = self.conn.execute(
             "SELECT * FROM releases WHERE product_id = ? AND is_live = 1",
@@ -193,6 +214,21 @@ class Storage:
     def get_delivery(self, request_id: str) -> dict | None:
         row = self.conn.execute(
             "SELECT * FROM deliveries WHERE request_id = ?", (request_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def deliveries_of_kind(self, product_id: str, kind: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM deliveries WHERE product_id = ? AND kind = ? "
+            "AND status IN ('handled','deferred') ORDER BY received_at ASC",
+            (product_id, kind),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def latest_change_order(self, product_id: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT order_id, virtual_now, state FROM orders WHERE kind = 'change' "
+            "AND product_id = ? ORDER BY created_at DESC LIMIT 1", (product_id,)
         ).fetchone()
         return dict(row) if row else None
 

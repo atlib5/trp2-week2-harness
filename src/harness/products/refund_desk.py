@@ -76,8 +76,21 @@ def _parse_date(s: str) -> date:
     return datetime.fromisoformat(s.replace("Z", "+00:00")).date()
 
 
+def _store_today(virtual_now_iso: str) -> date:
+    """The shop runs on US Eastern time: a ticket at 20:00 ET is already the next
+    UTC day, but it is still the same shop day (day counting is by calendar date)."""
+    dt = datetime.fromisoformat(virtual_now_iso.replace("Z", "+00:00"))
+    if dt.tzinfo is not None:
+        try:
+            from zoneinfo import ZoneInfo
+            dt = dt.astimezone(ZoneInfo("America/New_York"))
+        except Exception:
+            pass
+    return dt.date()
+
+
 def _days_since(delivered_iso: str, virtual_now_iso: str) -> int:
-    return (_parse_date(virtual_now_iso) - _parse_date(delivered_iso)).days
+    return (_store_today(virtual_now_iso) - _parse_date(delivered_iso)).days
 
 
 def _effective_window(delivered_date: date, policy: Policy) -> int:
@@ -171,7 +184,8 @@ class RefundDesk:
         ticket_id = ticket.get("ticket_id") or ticket_payload.get("ticket_id") or "unknown"
         text = ticket.get("text") or ""
         customer_email = ticket.get("customer_email") or ""
-        order_hint = ticket.get("order_number") or ticket_payload.get("order_number")
+        order_hint = (ticket.get("order_number") or ticket_payload.get("order_number")
+                      or ticket_payload.get("order_id"))
 
         # ---- R9: identification ----
         order = self._identify_order(order_hint, customer_email)
