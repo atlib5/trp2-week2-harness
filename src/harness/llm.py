@@ -65,9 +65,18 @@ def _pick(d: dict, *needles: str) -> str | None:
     return None
 
 
+def _number(value: str | None, default: float) -> float:
+    """A malformed setting (e.g. two .env lines glued together) must not crash the harness."""
+    try:
+        return float(value) if value not in (None, "") else default
+    except ValueError:
+        log.warning("ignoring non-numeric setting (using %s)", default)   # never log the value
+        return default
+
+
 def config_from(gateway: dict | None = None, env: dict | None = None) -> LLMConfig | None:
     env = os.environ if env is None else env
-    rpm = float(env.get("LLM_RPM", "8"))
+    rpm = _number(env.get("LLM_RPM"), 8.0)
     model_env = env.get("LLM_MODEL") or env.get("SIMHOURS_MODEL")
 
     if isinstance(gateway, dict) and gateway:
@@ -118,6 +127,11 @@ class LLM:
     def chat(self, messages: list[dict], *, max_tokens: int = 1200, temperature: float = 0.0) -> str:
         body = {"model": self.cfg.model, "messages": messages,
                 "max_tokens": max_tokens, "temperature": temperature}
+        # Optional: "thinking" models can spend the whole reply budget thinking.
+        # LLM_REASONING_EFFORT (e.g. low) asks the provider to think less.
+        effort = os.environ.get("LLM_REASONING_EFFORT")
+        if effort:
+            body["reasoning_effort"] = effort
         headers = {"Authorization": f"Bearer {self.cfg.api_key}", "Content-Type": "application/json"}
         last = "no attempt"
         for attempt in range(5):
@@ -207,3 +221,13 @@ def get_llm() -> LLM | None:
         _cached, _cached_key = LLM(cfg), key
         log.info("model: %s via %s", cfg.model, cfg.source)
     return _cached
+
+
+def child_env() -> dict[str, str]:
+    """Environment that lets a deployed app subprocess reach the same model.
+    (The gateway key lives only in this process's memory; the child gets it via env.)"""
+    cfg = config_from(_gateway)
+    if cfg is None:
+        return {}
+    return {"LLM_BASE_URL": cfg.base_url, "LLM_API_KEY": cfg.api_key,
+            "LLM_MODEL": cfg.model, "LLM_RPM": str(cfg.rpm)}

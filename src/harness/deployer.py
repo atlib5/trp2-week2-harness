@@ -46,6 +46,8 @@ class Deployer:
         policy_version: int = 1,
         db_path: str | Path | None = None,
         health_timeout: float = 30.0,
+        app_module: str = "harness.products.app:create_app",
+        extra_env: dict[str, str] | None = None,
     ) -> int:
         """Spawn the live app on `port` and health-check it. Returns the port."""
         if port in self._processes:
@@ -66,12 +68,13 @@ class Deployer:
             }
         )
 
+        env.update(extra_env or {})
         proc = subprocess.Popen(
             [
                 sys.executable,
                 "-m",
                 "uvicorn",
-                "harness.products.app:create_app",
+                app_module,
                 "--factory",
                 "--host",
                 "127.0.0.1",

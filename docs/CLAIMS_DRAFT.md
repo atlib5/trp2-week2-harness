@@ -10,6 +10,11 @@ Write only what the files prove. Each claim names the file or run that shows it.
 ## Known gaps (disclose all of them; update as they are fixed)
 - The Halden refund desk and mold are hard-coded; they were built by hand, not by the harness.
 - The Wednesday product had no product repository, issues or per-product commits made by the harness.
-- (Fill in after Friday: which parts of the generic app/discovery/change handler exist, and which do not.)
+- Generic path (any client but Halden): discovery, mold, generic app and change handler exist and are tested
+  with fakes and a fake-world subprocess test; they were not run against a real unseen world before Friday.
+- The gate for generic products checks health only; there are no hidden holdout checks.
+- Arithmetic and date rules in the generic app are applied by the model, not by checked code.
+- No product repository, issues or per-product commits are produced by the harness yet (see FRIDAY_PLAN.md step 5).
+- (Update this list after Friday's runs.)
 - Cost per delivery was not measured by the harness; Sim Hours measures it when its gateway is used.
 - Post-submission fixes (decide-once refund amounts, zero-amount guard) were tested offline only, not in a graded run.

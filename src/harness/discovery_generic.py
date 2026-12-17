@@ -204,3 +204,43 @@ def discover(world, storage: Storage, llm: LLM | None, *, order_id: str, product
     }
     storage.save_mold(product_id, 1, mold)
     return mold
+
+
+CHANGE_SYSTEM = (
+    "You update the specification (mold) of a running service app after a change order. Keep every rule "
+    "that the change does not touch. Change only what the order says; never invent a number. Return the "
+    "FULL updated mold in the same JSON shape plus \"change_log\": [{\"field\": str, \"old\": any, "
+    "\"new\": any, \"reason\": str}]. Put anything the order leaves unclear under `unknowns`."
+)
+
+
+def revise_mold(llm: LLM | None, parent: dict, change_text: str, *, product_id: str,
+                version: int, order_id: str) -> dict:
+    """Mold for version N+1 from the live mold and the change order's text."""
+    body = None
+    if llm is not None:
+        try:
+            body = llm.complete_json(CHANGE_SYSTEM, json.dumps(
+                {"current_mold": {k: parent.get(k) for k in
+                                  ("summary", "rules", "parameters", "escalations", "defaults", "unknowns")},
+                 "change_order": change_text}), max_tokens=4000)
+            if not isinstance(body, dict) or not body.get("rules"):
+                raise ValueError("model returned no rules")
+        except Exception as e:
+            log.warning("model change handling failed (%s); recording the change as plain text", e)
+            body = None
+    if body is None:
+        # No usable model: keep everything, add the order's words as a rule, say what is not done.
+        body = {k: parent.get(k) for k in ("summary", "rules", "parameters", "escalations", "defaults", "unknowns")}
+        body["rules"] = list(body.get("rules") or []) + [
+            {"id": f"C{version}", "text": change_text.strip()[:800], "source": f"change order {order_id}",
+             "question_index": -1}]
+        body["unknowns"] = list(body.get("unknowns") or []) + [
+            f"Change order {order_id} was added as text only; its numbers were not applied to parameters."]
+        body["change_log"] = [{"field": "rules", "old": None, "new": f"C{version}",
+                               "reason": "added verbatim (no model)"}]
+    for r in body.get("rules", []):
+        r.setdefault("source", "unknown")
+    return {"schema_version": 2, "product_id": product_id, "version": version,
+            "parent_version": parent.get("version"), "created_at": datetime.now(timezone.utc).isoformat(),
+            "built_with": {"model": llm.model if llm else None, "change_order": order_id}, **body}

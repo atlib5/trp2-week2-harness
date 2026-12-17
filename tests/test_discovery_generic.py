@@ -130,3 +130,24 @@ def test_parse_json_handles_fences_and_prose():
     assert parse_json('Sure! {"a": [1, 2]} hope that helps') == {"a": [1, 2]}
     with pytest.raises(ValueError):
         parse_json("no json here")
+
+
+def test_reasoning_effort_is_sent_only_when_configured(monkeypatch):
+    seen = []
+
+    def handler(req):
+        seen.append(json.loads(req.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    llm = LLM(LLMConfig("https://x/v1", "k", "m", rpm=600), httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.delenv("LLM_REASONING_EFFORT", raising=False)
+    llm.chat([{"role": "user", "content": "a"}])
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "low")
+    llm.chat([{"role": "user", "content": "b"}])
+    assert "reasoning_effort" not in seen[0] and seen[1]["reasoning_effort"] == "low"
+
+
+def test_malformed_rpm_setting_falls_back_instead_of_crashing():
+    env = {"LLM_API_KEY": "k", "LLM_MODEL": "m", "LLM_RPM": "4SIMHOURS_RELAY_KEY=secret"}
+    cfg = config_from(None, env)
+    assert cfg is not None and cfg.rpm == 8.0

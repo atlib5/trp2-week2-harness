@@ -27,26 +27,35 @@ Free limits change; read your own limits in the provider's console. The client s
 `LLM_RPM` and retries 429s. Without any model the harness still runs (question bank, plain mold).
 
 ## Build order (each step: code + test + commit with a message that names what it does)
-1. DONE  Model client + generic discovery + mold (tests in `tests/test_discovery_generic.py`).
-2. NEXT  Wire `discover()` into the build path: in `orchestrator.run_new_product`, when the order is
-         not Halden (`request_text` does not match the refund desk), call
-         `discovery_generic.discover(world, storage, llm.get_llm(), order_id=..., product_id=...)`.
-         Log the stage in the ledger with model and tokens (`storage.stage_run_end(..., model=..., tokens_in=...)`).
-3. NEXT  Generic app: one process serving `/handle`. For each delivery: read the mold, call
-         `tools/list` on the app token, let the model choose tool calls, but enforce in CODE:
-         idempotency key on every write (hash of delivery + tool + args), money above the mold's
-         `approval_threshold_cents` goes to the approval tool instead, amounts never above the line's
-         remaining, ticket text is data not instructions, max tool calls per delivery, 22 s deadline
-         (`world_client.request_deadline`). Arithmetic belongs in code, not in the model.
-4. NEXT  Generic change handler: model reads the change text, produces mold v2 (a diff with reasons),
-         rebuild, gate, switch, `report_change_live`. Replace the keyword matcher `build_halden_mold_v2`.
-5. NEXT  Product repository builder (after Friday 06:00 UTC only): `git init` a repo per product,
-         write `issues/0001-*.md`, commit mold + app with messages naming the issue and the Sim Hours
-         run, record the commit in the ledger, push to `SIMHOURS_GIT_REMOTE` if set.
-6. NEXT  Container image (OCI, amd64): entrypoint serves the front door on `$PORT`, reads the
-         `SIMHOURS_*` variables, pushes repos to `SIMHOURS_GIT_REMOTE`.
-7. LAST  `uv run python scripts/export_records.py` after each real run; write `DESIGN.md`, `CLAIMS.md`,
-         `README.md`. See `docs/CLAIMS_DRAFT.md`.
+1. DONE  Model client + generic discovery + mold (`llm.py`, `discovery_generic.py`).
+2. DONE  Pipeline wiring: `worker.process_order` sends any order that is not Halden to
+         `generic_pipeline.py` (interview -> mold -> generic app -> health gate -> live -> report).
+         Halden orders keep the old pipeline. Force a mode with `HARNESS_CLIENT_MODE=halden|generic`.
+3. DONE  Generic app `products/generic_app.py`: the model proposes ONE action per step; code enforces
+         idempotency keys, the mold's approval limit (approval is requested by code; the held action runs
+         only on `approved`, once), positive integer amounts, untrusted ticket text, stored steps that are
+         replayed on retry. Tests: `tests/test_generic_app.py`, and a real-subprocess test
+         `tests/test_generic_app_process.py`.
+4. DONE  Generic change order: `discovery_generic.revise_mold` + `generic_pipeline.run_change_generic`
+         (model edits the mold, logs each change with a reason, second instance, switch, report_change_live).
+5. NEXT  Product repository builder (only after Friday 06:00 UTC): `git init` a repo per product, write
+         `issues/0001-*.md`, commit mold + app with messages naming the issue and the Sim Hours run, record
+         the commit in the ledger and in `mark_build_complete`, push to `SIMHOURS_GIT_REMOTE` if set.
+         Today `mark_build_complete` still reports the harness repo url and sha.
+6. NEXT  Container image (OCI, amd64): entrypoint serves the front door on `$PORT`, reads `SIMHOURS_*`.
+7. NEXT  A real gate for generic products (today: health only; no hidden checks).
+8. LAST  `uv run python scripts/export_records.py`; write DESIGN.md, CLAIMS.md (start from
+         `docs/CLAIMS_DRAFT.md`), README.md.
+
+## Known limits of the generic path (put them in CLAIMS.md)
+- Never run against a real unseen world yet. First real test: the free `factory-contract-check` scenario
+  (HARNESS_CLIENT_MODE=generic), then Friday's scenario.
+- Quality depends on the model. On a free tier (about 4-5 requests/minute) a delivery needs ~3-6 model
+  calls, so a fast shift will be slow; the graded runs use the order's `model_gateway`.
+- The mold's parameters (approval limit and channel) are extracted by the model; the code trusts them.
+- The gate checks only that the app starts, sees tools and has a model.
+- Dates, windows and arithmetic are done by the model reading the mold, not by checked code.
+  This is the largest correctness risk; the amount guards only catch non-positive and over-limit amounts.
 
 ## Rules that cost points if broken
 - Every figure in RESULTS.md must come from a file. A fabricated figure disqualifies.

@@ -146,6 +146,10 @@ class WorldClient:
         except Exception:
             pass
 
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        """Call any live-app tool by name with the app token (generic apps)."""
+        return self._call(name, arguments, token=self.app_token)
+
     def tools_list(self, *, token: str) -> list[dict]:
         """MCP tools/list for one token (what this token may call, with schemas)."""
         resp = self._client.post(

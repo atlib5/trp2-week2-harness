@@ -38,6 +38,10 @@ def process_order(
 
     kind = order.get("kind")
     try:
+        from .generic_pipeline import is_halden, run_change_generic, run_new_product_generic
+        if not is_halden(order) and kind in ("new_product", "change"):
+            fn = run_new_product_generic if kind == "new_product" else run_change_generic
+            return fn(storage, world, deployer, order_id=order_id, run_id=run_id, db_path=db_path)
         if kind == "new_product":
             return run_new_product(
                 storage, world, examiner, deployer,
