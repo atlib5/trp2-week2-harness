@@ -111,3 +111,24 @@ def test_unrecognised_order_shape_fails_loudly_not_silently(tmp_path):
     with pytest.raises(WorldError):
         d.handle_ticket_created({"ticket_id": "T3", "order_id": "O3"}, "2026-12-14T10:00:00Z", "rq3")
     assert writes(w, "payments_refund") == []
+
+
+def test_rerun_after_refund_reuses_first_decision_and_never_sends_zero(tmp_path):
+    """A 503 after the refund (or a re-delivery) must not turn into a $0 refund."""
+    d, w = desk(tmp_path, {"O1": order("O1", 18000, "2026-12-01")})
+    first = d.handle_ticket_created({"ticket_id": "T1", "order_id": "O1"}, "2026-12-14T15:00:00Z", "rq1")
+    assert first["summary"] == "refunded $172.00"
+    # The world now reports the line as fully refunded, exactly as it would after the refund.
+    w.orders["O1"]["order"]["lines"]["L1"].update(refunded=17200, remaining=800)
+    again = d.handle_ticket_created({"ticket_id": "T1", "order_id": "O1"}, "2026-12-14T15:00:00Z", "rq1-again")
+    assert again["summary"] == "refunded $172.00"          # same decision, same words
+    refunds = writes(w, "payments_refund")
+    assert [r["amount"] for r in refunds] == [17200, 17200]   # same amount ...
+    assert len({r["idempotency_key"] for r in refunds}) == 1  # ... same key: the world pays once
+    assert all(r["amount"] > 0 for r in refunds)
+
+
+def test_zero_amount_money_call_is_never_sent(tmp_path):
+    d, w = desk(tmp_path, {"O1": order("O1", 18000, "2026-12-01")})
+    out = d.world.payments_refund(order_number="O1", line_id="L1", amount=0.0, idempotency_key="k")
+    assert out == {"skipped": "amount <= 0"} and writes(w, "payments_refund") == []

@@ -11,8 +11,10 @@ INTERIM SHORTCUT (documented):
 
 from __future__ import annotations
 
+import json
+
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import timezone, date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
@@ -368,7 +370,7 @@ class RefundDesk:
         order_number = order["order_number"]
 
         # Compute amount (with R7 incomplete, R12 kit if applicable)
-        amount = self._compute_item_refund(order, line, text)
+        amount = self._compute_item_refund(order, line, text, ticket_id=ticket_id)
 
         # R8: gifts → credit only
         if is_gift:
@@ -419,7 +421,7 @@ class RefundDesk:
         request_id: str,
     ) -> dict[str, str]:
         # R2: credit or exchange, not refund
-        base_credit = self._compute_item_refund(order, line, text)
+        base_credit = self._compute_item_refund(order, line, text, ticket_id=ticket_id)
 
         # v2: +10% bonus
         credit_amount = base_credit
@@ -473,7 +475,7 @@ class RefundDesk:
             return {"status": "deferred", "summary": "replacement offered (R3, R5)"}
 
         # Out of stock → refund in full (with shipping refunded, no label fee: R5)
-        amount = self._compute_item_refund(order, line, "", company_error=True)
+        amount = self._compute_item_refund(order, line, "", company_error=True, ticket_id=ticket_id)
         if _amount_exceeds_threshold(amount, self.policy):
             return self._request_approval(
                 ticket_id, order_number, line_id, amount,
@@ -570,6 +572,33 @@ class RefundDesk:
         return lines[0]
 
     def _compute_item_refund(
+        self, order: dict, line: dict, text: str, *, company_error: bool = False,
+        ticket_id: str | None = None,
+    ) -> Decimal:
+        """Amount for this ticket and line, decided ONCE.
+
+        Recomputing from the live order after a refund went out would see the
+        line as already refunded (cap 0) and break any retry (503 after the
+        refund, a re-delivery, a background completion). So the first decision
+        is stored and every re-run reuses it.
+        """
+        if ticket_id is None:
+            return self._compute_item_refund_raw(order, line, text, company_error=company_error)
+        key = f"decision|{ticket_id}|{order['order_number']}|{line['line_id']}|{int(company_error)}"
+        row = self.storage.conn.execute(
+            "SELECT response_json FROM idempotency WHERE key = ? AND scope = 'decision'", (key,)
+        ).fetchone()
+        if row:
+            return Decimal(json.loads(row[0])["amount"])
+        amount = self._compute_item_refund_raw(order, line, text, company_error=company_error)
+        self.storage.conn.execute(
+            "INSERT OR IGNORE INTO idempotency (key, scope, request_hash, response_json, created_at) "
+            "VALUES (?, 'decision', NULL, ?, ?)",
+            (key, json.dumps({"amount": str(amount)}), datetime.now(timezone.utc).isoformat()),
+        )
+        return amount
+
+    def _compute_item_refund_raw(
         self, order: dict, line: dict, text: str, *, company_error: bool = False
     ) -> Decimal:
         """Compute refund/credit amount (R1/R5/R6/R7/R12)."""

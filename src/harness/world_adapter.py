@@ -234,6 +234,9 @@ class RealWorld:
 
     def _money_write(self, base: str, alt: str, order_number: str, line_id: str,
                      amount: float, key: str, reason: str, extra: dict | None = None) -> Any:
+        if _cents(amount) <= 0:     # nothing to pay: never send a zero/negative money call
+            log.warning("skipping zero-amount %s on %s/%s", base, order_number, line_id)
+            return {"skipped": "amount <= 0"}
         args = {"order_id": order_number, "line_id": line_id, "amount": _cents(amount),
                 "reason": reason, "idempotency_key": key, **(extra or {})}
         return self._c(self._name(base, alt), args)

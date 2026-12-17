@@ -24,8 +24,8 @@ from harness.replay import build_halden_replays
 class MutantRefundDesk(RefundDesk):
     """Bug: forgets to subtract the $8 label fee on non-company-error returns."""
 
-    def _compute_item_refund(self, order, line, text, *, company_error=False):
-        base = super()._compute_item_refund(
+    def _compute_item_refund_raw(self, order, line, text, *, company_error=False):
+        base = super()._compute_item_refund_raw(
             order, line, text, company_error=company_error
         )
         if not company_error:

@@ -38,6 +38,7 @@ if not SAMPLES.exists():
     print("no data/world_samples.jsonl")
 else:
     errs = collections.Counter()
+    first_args = {}
     okeys, lkeys, pkeys = set(), set(), set()
     kit = ship = None
     bad = 0
@@ -49,6 +50,7 @@ else:
             continue
         if not r.get("ok"):
             errs[(r["tool"], str(r["result"])[:100])] += 1
+            first_args.setdefault((r["tool"], str(r["result"])[:100]), r.get("args"))
             continue
         if r["tool"] == "payments_get_order":
             o = (r["result"] or {}).get("order") or {}
@@ -70,3 +72,4 @@ else:
     print("tool errors:")
     for (tool, msg), n in errs.most_common(15):
         print(f"  {n:3d} {tool}: {msg}")
+        print(f"        e.g. args={json.dumps(first_args.get((tool, msg)))[:300]}")
