@@ -252,7 +252,7 @@ async def test_order_status_answers_while_deliver_is_slow(storage, monkeypatch):
 
 def test_a_new_scenario_run_archives_and_clears_the_previous_one(storage, tmp_path, monkeypatch):
     from harness.factory.submit_order import submit_order
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HARNESS_DATA_DIR", str(tmp_path / "data"))
     base = dict(kind="new_product", client_name="c", request_text="t", virtual_now="2026-01-01T00:00:00Z",
                 world={"mcp_url": "https://x", "factory_token": "f", "app_token": "a"})
     submit_order(storage, {**base, "order_id": "halden-order-1", "run_id": "run-A"})

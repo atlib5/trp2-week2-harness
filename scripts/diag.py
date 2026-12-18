@@ -9,7 +9,8 @@ import sqlite3
 from pathlib import Path
 
 DB = Path("data/harness.db")
-SAMPLES = Path("data/world_samples.jsonl")
+import os
+SAMPLES = Path(os.environ.get("HARNESS_DATA_DIR") or "data") / "world_samples.jsonl"
 
 print("=== ORDERS (build / change timeline) ===")
 c = sqlite3.connect(DB)

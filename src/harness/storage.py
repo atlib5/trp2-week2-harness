@@ -81,7 +81,8 @@ class Storage:
                 "SELECT DISTINCT run_id FROM orders WHERE run_id != ?", (keep_run_id,)).fetchall()]
             if not runs:
                 return
-            out = _Path("data") / "archive" / "_".join(sorted(runs))[:120]
+            from .paths import data_dir
+            out = data_dir() / "archive" / "_".join(sorted(runs))[:120]
             out.mkdir(parents=True, exist_ok=True)
             for table in ("orders", "deliveries", "releases"):
                 rows = [dict(r) for r in self.conn.execute(f"SELECT * FROM {table}").fetchall()]

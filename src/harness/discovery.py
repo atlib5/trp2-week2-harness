@@ -111,7 +111,8 @@ def _record_world_surface(client: WorldClient, order_id: str) -> None:
                 surface[kind] = client.tools_list(token=tok)
             except Exception as e:
                 surface[kind] = f"unavailable: {e}"
-        out = _Path("data") / "world_surface" / f"{order_id}.json"
+        from .paths import data_dir
+        out = data_dir() / "world_surface" / f"{order_id}.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(_json.dumps(surface, indent=2, default=str))
     except Exception:

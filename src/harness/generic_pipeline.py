@@ -47,7 +47,8 @@ def _slug(text: str) -> str:
 
 
 def _write_mold(mold: dict) -> str:
-    path = Path("data") / "molds" / f"{mold['product_id']}_v{mold['version']}.json"
+    from .paths import data_dir
+    path = data_dir() / "molds" / f"{mold['product_id']}_v{mold['version']}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(mold, indent=2, default=str))
     return str(path.resolve())

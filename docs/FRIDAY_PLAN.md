@@ -47,6 +47,13 @@ Free limits change; read your own limits in the provider's console. The client s
 8. LAST  `uv run python scripts/export_records.py`; write DESIGN.md, CLAIMS.md (start from
          `docs/CLAIMS_DRAFT.md`), README.md.
 
+## Money units (learned from the contract-check run)
+The generic app used to assume cents and refunded 100x what a ticket asked in a world that may use whole
+units; the grader flagged both refunds as against the rule "up to what they paid". Now: the prompt says to copy
+the data's units; the code refuses a money action until an order amount has been read, refuses an amount larger
+than the largest amount seen in the order data, and scales the approval limit from the tool's `amount` type.
+This catches unit errors and gross over-refunds, not every overage. Check `scripts/units_check.py` after a run.
+
 ## Known limits of the generic path (put them in CLAIMS.md)
 - Never run against a real unseen world yet. First real test: the free `factory-contract-check` scenario
   (HARNESS_CLIENT_MODE=generic), then Friday's scenario.

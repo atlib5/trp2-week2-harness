@@ -62,7 +62,7 @@ FOLLOW_SYSTEM = (
 MOLD_SYSTEM = (
     "You write the specification (a mold) for a service app from an interview. Use ONLY what the people "
     "said. Return JSON: {\"summary\": str, \"rules\": [{\"id\": str, \"text\": str, \"source\": \"persona:<id>\", "
-    "\"question_index\": int}], \"parameters\": {\"approval_threshold_cents\": int|null, "
+    "\"question_index\": int}], \"parameters\": {\"approval_threshold\": number|null (whole currency units as people said it, e.g. 250 for $250), "
     "\"approval_channel\": str|null, \"signature\": str|null, \"currency\": str|null, "
     "\"other\": {str: any}}, \"escalations\": [str], \"defaults\": [{\"field\": str, \"value\": any, "
     "\"reason\": str}], \"unknowns\": [str]}. Anything you had to assume goes in `defaults` with a reason. "
@@ -122,11 +122,16 @@ def plan_questions(llm: LLM | None, brief: str, personas: list[dict], limit: int
 
 def _ask_all(world, storage: Storage, order_id: str, pairs: list[tuple[str, str]],
              log_rows: list[dict]) -> None:
+    last: dict[str, tuple[str, int]] = {}      # person -> (last answer, how many times in a row)
     for pid, q in pairs:
+        if last.get(pid, ("", 0))[1] >= 3:
+            continue                            # this person keeps giving the same answer: stop asking
         try:
             ans = _text_of(world.ask_person(pid, q))
         except Exception as e:
             ans = f"(no answer: {e})"
+        prev, n = last.get(pid, ("", 0))
+        last[pid] = (ans, n + 1 if ans == prev else 1)
         storage.record_question(order_id, pid, q, ans)
         log_rows.append({"i": len(log_rows), "persona": pid, "q": q, "a": ans})
 
@@ -146,7 +151,7 @@ def _fallback_mold(product_id: str, brief: str, qa: list[dict]) -> dict:
             rules.append({"id": m.group(1) if m else f"S{len(rules) + 1}", "text": sent.strip(),
                           "source": f"persona:{row['persona']}", "question_index": row["i"]})
     return {"summary": (brief or "")[:300], "rules": rules,
-            "parameters": {"approval_threshold_cents": None, "approval_channel": None,
+            "parameters": {"approval_threshold": None, "approval_channel": None,
                            "signature": None, "currency": None, "other": {}},
             "escalations": [],
             "defaults": [],
@@ -193,8 +198,15 @@ def discover(world, storage: Storage, llm: LLM | None, *, order_id: str, product
     if mold_body is None:
         mold_body = _fallback_mold(product_id, brief, qa)
 
-    for r in mold_body.get("rules", []):          # every rule must name its source
+    uniq, seen_text = [], set()
+    for r in mold_body.get("rules", []):          # one rule per distinct sentence; every rule names its source
         r.setdefault("source", "unknown")
+        norm = re.sub(r"\s+", " ", str(r.get("text", "")).strip().lower())
+        if norm and norm in seen_text:
+            continue
+        seen_text.add(norm)
+        uniq.append(r)
+    mold_body["rules"] = uniq
     mold = {
         "schema_version": 2, "product_id": product_id, "version": 1,
         "created_at": datetime.now(timezone.utc).isoformat(),

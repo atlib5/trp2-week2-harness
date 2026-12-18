@@ -19,7 +19,7 @@ class World:
 
     def ask_person(self, pid, q):
         self.asked.append((pid, q))
-        return {"answer": f"{pid} says: approvals above $300 go to #approvals. Boxes ship Tuesday."}
+        return {"answer": f"{pid} says (#{len(self.asked)}): approvals above $300 go to #approvals. Boxes ship Tuesday."}
 
 
 class FakeLLM:
@@ -52,7 +52,7 @@ def test_without_a_model_uses_question_bank_and_invents_nothing(tmp_path):
     assert len(w.asked) == len(PEOPLE) * len(QUESTION_BANK) + 1      # + bo's suggested question
     assert len(st.get_questions("O1")) == len(w.asked)               # every Q&A is recorded
     assert mold["built_with"]["model"] is None
-    assert mold["parameters"]["approval_threshold_cents"] is None    # not guessed
+    assert mold["parameters"]["approval_threshold"] is None          # not guessed
     assert mold["unknowns"] and all(r["source"].startswith("persona:") for r in mold["rules"])
     assert st.get_mold("p", 1)["product_id"] == "p"
 
@@ -151,3 +151,14 @@ def test_malformed_rpm_setting_falls_back_instead_of_crashing():
     env = {"LLM_API_KEY": "k", "LLM_MODEL": "m", "LLM_RPM": "4SIMHOURS_RELAY_KEY=secret"}
     cfg = config_from(None, env)
     assert cfg is not None and cfg.rpm == 8.0
+
+
+def test_identical_rules_are_kept_once_and_a_repeating_person_is_not_pestered(tmp_path):
+    class Parrot(World):
+        def ask_person(self, pid, q):
+            self.asked.append((pid, q))
+            return {"answer": "Refund what the customer asks for, up to what they paid."}
+    st, w = store(tmp_path), Parrot([{"id": "sam", "role": "owner", "suggested_questions": []}])
+    mold = discover(w, st, None, order_id="O9", product_id="p9", max_questions=100)
+    assert len(w.asked) == 3                                         # stopped after 3 identical answers in a row
+    assert len(mold["rules"]) == 1                                   # one rule, not one per question

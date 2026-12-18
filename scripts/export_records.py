@@ -15,7 +15,8 @@ from datetime import datetime
 from pathlib import Path
 
 DB = Path("data/harness.db")
-ARCHIVE = Path("data/archive")
+import os
+ARCHIVE = Path(os.environ.get("HARNESS_DATA_DIR") or "data") / "archive"
 
 
 def ver(v):

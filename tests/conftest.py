@@ -6,6 +6,9 @@ from __future__ import annotations
 # and never overrides a variable that is already set, so pin these BEFORE anything imports it.
 # (An empty value counts as "not configured".) This also keeps tests from using a real model key.
 import os
+import tempfile
+
+os.environ["HARNESS_DATA_DIR"] = tempfile.mkdtemp(prefix="harness-test-data-")
 
 for _k, _v in {
     "HARNESS_CLIENT_MODE": "auto",

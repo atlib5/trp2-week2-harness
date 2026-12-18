@@ -131,7 +131,8 @@ class WorldClient:
         try:
             if not name.startswith(self._RECORDED_PREFIXES):
                 return
-            path = _Path(os.environ.get("HARNESS_SAMPLES", "data/world_samples.jsonl"))
+            from .paths import data_dir
+            path = _Path(os.environ.get("HARNESS_SAMPLES") or (data_dir() / "world_samples.jsonl"))
             path.parent.mkdir(parents=True, exist_ok=True)
             if path.exists() and path.stat().st_size > 1_500_000:
                 return
