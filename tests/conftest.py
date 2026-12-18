@@ -9,6 +9,8 @@ import os
 import tempfile
 
 os.environ["HARNESS_DATA_DIR"] = tempfile.mkdtemp(prefix="harness-test-data-")
+os.environ["HARNESS_PRODUCTS_DIR"] = tempfile.mkdtemp(prefix="harness-test-products-")
+os.environ.pop("PRODUCT_GIT_REMOTE", None)
 
 for _k, _v in {
     "HARNESS_CLIENT_MODE": "auto",

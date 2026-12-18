@@ -90,34 +90,43 @@ def _brief(view: dict, request_text: str) -> str:
     return "\n\n".join(p for p in parts if p)[:6000]
 
 
+def _dedupe(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    seen, out = set(), []
+    for pid, q in pairs:
+        key = (pid, re.sub(r"\s+", " ", q.strip().lower()))
+        if q.strip() and key not in seen:
+            seen.add(key)
+            out.append((pid, q.strip()[:480]))
+    return out
+
+
 def plan_questions(llm: LLM | None, brief: str, personas: list[dict], limit: int) -> list[tuple[str, str]]:
+    # The scenario authors wrote suggested questions to bring out the hidden rules: always ask them,
+    # verbatim and first.
+    suggested = [(p["id"], q) for p in personas for q in (p.get("suggested_questions") or [])[:8]
+                 if isinstance(q, str)]
     if llm is not None:
         try:
             who = [{"id": p["id"], "role": p.get("role"), "name": p.get("display_name"),
-                    "suggested": (p.get("suggested_questions") or [])[:5]} for p in personas]
+                    "already_asked": (p.get("suggested_questions") or [])[:8]} for p in personas]
             out = llm.complete_json(PLAN_SYSTEM, json.dumps(
                 {"request": brief, "people": who, "max_questions": limit,
+                 "note": "the suggested questions in already_asked will be asked anyway; add others",
                  "format": {"questions": [{"persona_id": "id", "question": "text"}]}}))
             items = out.get("questions") if isinstance(out, dict) else out
             ids = {p["id"] for p in personas}
             planned = [(q["persona_id"], q["question"].strip()[:480]) for q in items or []
                        if isinstance(q, dict) and q.get("persona_id") in ids and q.get("question")]
             if planned:
-                return planned[:limit]
+                return _dedupe(suggested + planned)[:limit]
             log.warning("model planned no usable questions; using the question bank")
         except Exception as e:
             log.warning("question planning failed (%s); using the question bank", e)
-    # fallback: every topic to every person, suggested questions first
-    planned: list[tuple[str, str]] = []
+    # fallback: suggested questions, then every topic to every person
+    planned = list(suggested)
     for p in personas:
-        for q in list(p.get("suggested_questions") or []) + QUESTION_BANK:
-            planned.append((p["id"], q[:480]))
-    seen, uniq = set(), []
-    for pid, q in planned:
-        if (pid, q) not in seen:
-            seen.add((pid, q))
-            uniq.append((pid, q))
-    return uniq[:limit]
+        planned += [(p["id"], q) for q in QUESTION_BANK]
+    return _dedupe(planned)[:limit]
 
 
 def _ask_all(world, storage: Storage, order_id: str, pairs: list[tuple[str, str]],

@@ -24,6 +24,7 @@ import httpx
 
 from . import llm as llm_mod
 from .discovery_generic import discover, revise_mold
+from .product_repo import build_product_repo
 from .orchestrator import DEFAULT_REPO_URL, _find_free_port, _set_state
 from .storage import Storage
 
@@ -74,6 +75,18 @@ def _stage_end(storage: Storage, stage_id: int, outcome: str, notes: str, *,
     storage.stage_run_end(stage_id, outcome=outcome, notes=notes, **extra, **kw)
 
 
+def _commit_product(storage: Storage, product_id: str, version: int, run_id: str, order_id: str,
+                    mold: dict, request_text: str, kind: str, fallback_sha: str) -> tuple[str, str]:
+    """Commit this version to the product's own repo. Never fails the build: returns the fallback sha."""
+    try:
+        info = build_product_repo(product_id=product_id, version=version, run_id=run_id, order_id=order_id,
+                                  mold=mold, request_text=request_text, kind=kind)
+        return info["commit_sha"], f"product repo {info['path']} @ {info['tag']}"
+    except Exception as e:
+        log.warning("product repo not created: %s", e)
+        return fallback_sha, f"product repo failed: {str(e)[:120]}"
+
+
 def run_new_product_generic(storage: Storage, world, deployer, *, order_id: str, run_id: str,
                             repo_url: str = DEFAULT_REPO_URL, commit_sha: str = "HEAD",
                             db_path: str | None = None) -> dict:
@@ -103,13 +116,17 @@ def run_new_product_generic(storage: Storage, world, deployer, *, order_id: str,
     storage.reset_releases(product_id)
     _set_state(storage, order_id, "building", "implement")
     sid = storage.stage_run_start(run_id, product_id, "build")
+    commit_sha, repo_note = _commit_product(storage, product_id, 1, run_id, order_id, mold,
+                                            order.get("request_text") or "", "new_product", commit_sha)
     try:
         port = _find_free_port()
         deployer.deploy(product_id, version=1, port=port, world_url=world_url, app_token=app_token,
                         policy_version=1, db_path=db_path, app_module=GENERIC_APP,
                         extra_env={"MOLD_JSON": _write_mold(mold), **llm_mod.child_env()})
-        _stage_end(storage, sid, "ok", f"generic app deployed on port {port}",
-                   coding_harness="trp2-generic-app")
+        storage.conn.execute("UPDATE releases SET commit_sha = ? WHERE product_id = ? AND version = ?",
+                             (commit_sha, product_id, 1))
+        _stage_end(storage, sid, "ok", f"generic app deployed on port {port}; {repo_note}",
+                   coding_harness="trp2-generic-app", commit_sha=commit_sha)
     except Exception as e:
         _stage_end(storage, sid, "failed", str(e))
         _set_state(storage, order_id, "failed", "build_failed", note=str(e))
@@ -132,7 +149,7 @@ def run_new_product_generic(storage: Storage, world, deployer, *, order_id: str,
     _set_state(storage, order_id, "live", "live")
     try:
         world.mark_build_complete(order_id, product_id=product_id, version=1, repo_url=repo_url,
-                                  commit_sha=commit_sha, notes="generic pipeline completed")
+                                  commit_sha=commit_sha, notes=f"generic pipeline completed; {repo_note}")
     except Exception as e:
         log.exception("mark_build_complete failed: %s", e)
         storage.update_order(order_id, note=f"mark_build_complete failed: {e}")
@@ -175,14 +192,18 @@ def run_change_generic(storage: Storage, world, deployer, *, order_id: str, run_
 
     _set_state(storage, order_id, "building", "implement")
     sid = storage.stage_run_start(run_id, product_id, "build")
+    commit_sha, repo_note = _commit_product(storage, product_id, new_version, run_id, order_id, mold,
+                                            order.get("request_text") or "", "change", commit_sha)
     try:
         port = _find_free_port()
         deployer.deploy(product_id, version=new_version, port=port, world_url=world_url,
                         app_token=app_token, policy_version=new_version, db_path=db_path,
                         app_module=GENERIC_APP,
                         extra_env={"MOLD_JSON": _write_mold(mold), **llm_mod.child_env()})
-        _stage_end(storage, sid, "ok", f"deployed v{new_version} on port {port}; v{parent_version} keeps serving",
-                   coding_harness="trp2-generic-app")
+        storage.conn.execute("UPDATE releases SET commit_sha = ? WHERE product_id = ? AND version = ?",
+                             (commit_sha, product_id, new_version))
+        _stage_end(storage, sid, "ok", f"deployed v{new_version} on port {port}; v{parent_version} keeps serving; "
+                   f"{repo_note}", coding_harness="trp2-generic-app", commit_sha=commit_sha)
     except Exception as e:
         _stage_end(storage, sid, "failed", str(e))
         _set_state(storage, order_id, "failed", "build_failed", note=str(e))

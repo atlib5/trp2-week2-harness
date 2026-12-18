@@ -98,6 +98,8 @@ def test_new_unseen_client_goes_from_order_to_live_with_a_saved_mold(env):
     (pid, ver, kw), = d.calls
     assert kw["app_module"].endswith("generic_app:create_app") and json.load(open(kw["extra_env"]["MOLD_JSON"]))["version"] == 1
     assert w.done[0][1]["product_id"] == "larkspur-pantry"
+    sha = w.done[0][1]["commit_sha"]
+    assert len(sha) == 40 and st.get_live_release("larkspur-pantry")["commit_sha"] == sha   # the product repo's commit
     assert st.get_live_release("larkspur-pantry")["version"] == 1
     stages = {r["stage"]: r for r in st.conn.execute("SELECT * FROM stage_runs").fetchall()}
     assert stages["discover"]["model"] == "scripted" and stages["discover"]["tokens_in"] == 11   # ledger rows
@@ -127,6 +129,7 @@ def test_change_order_builds_v2_from_the_live_mold_and_switches(env):
     assert st.get_mold("larkspur-pantry", 2)["parameters"]["approval_threshold_cents"] == 15000
     assert st.get_live_release("larkspur-pantry")["version"] == 2           # switched
     assert d.calls[1][1] == 2 and w.changed[0][1]["version"] == 2
+    assert len(w.changed[0][1]["commit_sha"]) == 40 and w.changed[0][1]["commit_sha"] != w.done[0][1]["commit_sha"]
     assert st.get_order("C1")["stage"] == "change_live"
 
 

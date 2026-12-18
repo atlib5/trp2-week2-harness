@@ -14,7 +14,10 @@ Write only what the files prove. Each claim names the file or run that shows it.
   with fakes and a fake-world subprocess test; they were not run against a real unseen world before Friday.
 - The gate for generic products checks health only; there are no hidden holdout checks.
 - Arithmetic and date rules in the generic app are applied by the model, not by checked code.
-- No product repository, issues or per-product commits are produced by the harness yet (see FRIDAY_PLAN.md step 5).
+- Product repositories: for generic (non-Halden) products the harness creates `products/<product_id>/` (own git repo) with
+  `mold.json`, `RELEASE.md`, an issue file per version and a commit naming the issue, run and order, tagged vN.0.0.
+  The repo holds the mold, not generated source code (the app is the harness's generic app). Issues are files, not a
+  hosted tracker. Repos are local unless PRODUCT_GIT_REMOTE is set. The Halden Trail interim product had none.
 - (Update this list after Friday's runs.)
 - Cost per delivery was not measured by the harness; Sim Hours measures it when its gateway is used.
 - Post-submission fixes (decide-once refund amounts, zero-amount guard) were tested offline only, not in a graded run.

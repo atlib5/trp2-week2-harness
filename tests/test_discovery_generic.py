@@ -70,11 +70,12 @@ def test_with_a_model_plans_follows_up_and_marks_defaults(tmp_path):
               "defaults": [{"field": "signature", "value": "Team", "reason": "nobody said"}],
               "unknowns": []})
     mold = discover(w, st, llm, order_id="O2", product_id="p2")
-    assert [q for _, q in w.asked] == ["What is the approval limit?", "When do boxes ship?"]
+    assert [q for _, q in w.asked] == ["Who packs the boxes?",             # suggested: asked verbatim, first
+                                       "What is the approval limit?", "When do boxes ship?"]
     assert mold["parameters"]["approval_threshold_cents"] == 30000
     assert mold["defaults"][0]["reason"]                              # defaults carry a reason
     assert mold["rules"][1]["source"] == "unknown"                    # a missing source is flagged
-    assert mold["built_with"] == {"model": "fake-model", "questions_asked": 2}
+    assert mold["built_with"] == {"model": "fake-model", "questions_asked": 3}
 
 
 def test_a_failing_model_falls_back_instead_of_breaking_the_build(tmp_path):
