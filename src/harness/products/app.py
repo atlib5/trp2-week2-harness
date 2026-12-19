@@ -46,7 +46,7 @@ def create_app() -> FastAPI:
 
     # Live app only uses app-scope tools. factory_token is empty by design.
     world = WorldClient(world_url, factory_token="", app_token=world_app_token,
-                        timeout=15.0, retry_budget_s=20.0, backoff_base=0.3, backoff_cap=2.0)
+                        timeout=20.0, retry_budget_s=20.0, backoff_base=0.3, backoff_cap=2.0)
     # Real world speaks cents / order_id / *_line tools; the adapter translates.
     # Against the fake test world (no tools/list) this returns the client as is.
     from ..world_adapter import RealWorld

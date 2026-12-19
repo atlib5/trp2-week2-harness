@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 _pending: set[str] = set()          # request_ids being finished in the background
 _pending_lock = threading.Lock()
 CHANGE_HOLD_S = 40.0                # max wait for a change order's new version
-_BG_ATTEMPTS = 60                   # ~5 minutes of background retries
+_BG_ATTEMPTS = 120                  # ~10 minutes of background retries
 _BG_PAUSE_S = 5.0
 
 _guard = threading.Lock()

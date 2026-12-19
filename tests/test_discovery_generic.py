@@ -70,12 +70,14 @@ def test_with_a_model_plans_follows_up_and_marks_defaults(tmp_path):
               "defaults": [{"field": "signature", "value": "Team", "reason": "nobody said"}],
               "unknowns": []})
     mold = discover(w, st, llm, order_id="O2", product_id="p2")
-    assert [q for _, q in w.asked] == ["Who packs the boxes?",             # suggested: asked verbatim, first
-                                       "What is the approval limit?", "When do boxes ship?"]
+    asked = [q for _, q in w.asked]
+    assert asked[:2] == ["Who packs the boxes?", "What is the approval limit?"]   # suggested first, then the model's
+    assert "What counts as success for this work?" in asked and "When do boxes ship?" in asked   # then the topic list
+    assert len(asked) == len(set(w.asked))                                        # no exact repeats
     assert mold["parameters"]["approval_threshold_cents"] == 30000
     assert mold["defaults"][0]["reason"]                              # defaults carry a reason
     assert mold["rules"][1]["source"] == "unknown"                    # a missing source is flagged
-    assert mold["built_with"] == {"model": "fake-model", "questions_asked": 3}
+    assert mold["built_with"]["model"] == "fake-model" and mold["built_with"]["questions_asked"] > 3
 
 
 def test_a_failing_model_falls_back_instead_of_breaking_the_build(tmp_path):
@@ -161,5 +163,5 @@ def test_identical_rules_are_kept_once_and_a_repeating_person_is_not_pestered(tm
             return {"answer": "Refund what the customer asks for, up to what they paid."}
     st, w = store(tmp_path), Parrot([{"id": "sam", "role": "owner", "suggested_questions": []}])
     mold = discover(w, st, None, order_id="O9", product_id="p9", max_questions=100)
-    assert len(w.asked) == 3                                         # stopped after 3 identical answers in a row
+    assert len(w.asked) == 6                                         # stopped after 6 identical answers in a row
     assert len(mold["rules"]) == 1                                   # one rule, not one per question

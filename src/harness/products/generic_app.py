@@ -164,7 +164,9 @@ class Catalog:
 
 class GenericDesk:
     def __init__(self, world: WorldClient, llm: LLM | None, storage: Storage, mold: dict,
-                 product_id: str, catalog: Catalog | None = None, clock=time.monotonic):
+                 product_id: str, catalog: Catalog | None = None, clock=time.monotonic,
+                 prefetch: bool = True):
+        self.prefetch = prefetch
         self.world, self.llm, self.storage, self.mold = world, llm, storage, mold
         self.product_id = product_id
         self.catalog = catalog or Catalog(world.tools_list(token=world.app_token))
@@ -363,6 +365,46 @@ class GenericDesk:
         self._put("genstep", f"{event_key}|{MAX_STEPS}", {"action": done})
         return {"status": "deferred", "summary": done["summary"]}
 
+    # ---------------- prefetch: routine reads are code, not model calls ----------------
+    def _prefetch(self, event_key: str, payload: dict) -> None:
+        """Read what the event identifies, in parallel, before the model is asked anything.
+
+        Every read-only tool with `get` in its name whose required arguments are all present in
+        the event payload is called (e.g. the ticket and its order). Results are stored as the
+        first steps, so a retry replays them and the model sees them in its first prompt.
+        A failed read is skipped (the model can still ask for it later).
+        """
+        if self._get("genstep", f"{event_key}|0") is not None or not isinstance(payload, dict):
+            return
+        wanted = []
+        for name, spec in sorted(self.catalog.tools.items()):
+            if spec["write"] or "get" not in name or not spec["required"]:
+                continue
+            if all(payload.get(r) not in (None, "") for r in spec["required"]):
+                wanted.append((name, {r: payload[r] for r in spec["required"]}))
+        wanted = wanted[:4]
+        if not wanted:
+            return
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(item):
+            name, args = item
+            try:
+                return name, args, {"ok": True, "result": _shorten(self.world.call_tool(name, args))}
+            except Exception as e:                      # skipped; the model can retry the read itself
+                log.info("prefetch %s skipped: %s", name, str(e)[:100])
+                return name, args, None
+        with ThreadPoolExecutor(max_workers=len(wanted)) as pool:
+            results = list(pool.map(one, wanted))
+        i = 0
+        for name, args, obs in results:
+            if obs is None:
+                continue
+            self._put("genstep", f"{event_key}|{i}", {
+                "action": {"action": "call", "tool": name, "args": args, "rule": None, "why": "prefetched by the system"},
+                "observation": obs})
+            i += 1
+
     # ---------------- entry points ----------------
     def handle(self, request_id: str, kind: str, virtual_now: str, payload: dict) -> dict:
         if kind == "approval.decided":
@@ -370,6 +412,8 @@ class GenericDesk:
         ident = payload.get("ticket_id") if kind == "ticket.created" and payload.get("ticket_id") else _key(kind, _canon(payload))
         event_key = f"{kind}:{ident}"
         event = {"kind": kind, "virtual_now": virtual_now, "payload": payload}
+        if self.prefetch:
+            self._prefetch(event_key, payload)
         return self._run(event_key, event, [])
 
     def _approval_decided(self, virtual_now: str, payload: dict) -> dict:
@@ -397,7 +441,7 @@ def create_app() -> FastAPI:
     storage = Storage(conn)
     world = WorldClient(os.environ.get("WORLD_URL", ""), factory_token="",
                         app_token=os.environ.get("WORLD_APP_TOKEN", ""),
-                        timeout=15.0, retry_budget_s=20.0, backoff_base=0.3, backoff_cap=2.0)
+                        timeout=20.0, retry_budget_s=20.0, backoff_base=0.3, backoff_cap=2.0)
     llm = get_llm()
     desk = GenericDesk(world, llm, storage, mold, product_id)
 

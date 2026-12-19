@@ -1,0 +1,40 @@
+2026-12-19 14:46:40,132 INFO root: examiner not running; starting it on port 8200
+2026-12-19 14:46:41,463 INFO httpx: HTTP Request: GET http://127.0.0.1:8200/health "HTTP/1.1 200 OK"
+2026-12-19 14:46:41,464 INFO root: examiner healthy at http://127.0.0.1:8200
+2026-12-19 14:46:50,563 INFO httpx: HTTP Request: POST https://simhours.10academy.org/api/mcp/relay "HTTP/1.1 200 OK"
+2026-12-19 14:46:52,301 INFO httpx: HTTP Request: POST https://simhours.10academy.org/api/mcp/relay "HTTP/1.1 202 Accepted"
+2026-12-19 14:46:52,302 INFO harness.relay: relay connected; 2 pollers
+2026-12-19 14:47:27,523 INFO httpx: HTTP Request: POST https://simhours.10academy.org/api/mcp/relay "HTTP/1.1 200 OK"
+2026-12-19 14:47:28,956 INFO httpx: HTTP Request: POST https://simhours.10academy.org/api/mcp/relay "HTTP/1.1 200 OK"
+2026-12-19 14:47:47,911 INFO httpx: HTTP Request: POST https://simhours.10academy.org/api/mcp/relay "HTTP/1.1 503 Service Unavailable"
+2026-12-19 14:47:47,912 ERROR harness.relay: poll loop error; retrying in 2s
+Traceback (most recent call last):
+  File "/home/ikram-alkadir/projects/trp2-week2-harness/src/harness/relay.py", line 223, in _poll_loop
+    res = self.mcp.tool("endpoint_inbox_next", {"wait_s": self.wait_s})
+  File "/home/ikram-alkadir/projects/trp2-week2-harness/src/harness/relay.py", line 88, in tool
+    out = self._rpc("tools/call", {"name": name, "arguments": args}) or {}
+          ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ikram-alkadir/projects/trp2-week2-harness/src/harness/relay.py", line 64, in _rpc
+    r.raise_for_status()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/home/ikram-alkadir/projects/trp2-week2-harness/.venv/lib/python3.13/site-packages/httpx/_models.py", line 829, in raise_for_status
+    raise HTTPStatusError(message, request=request, response=self)
+httpx.HTTPStatusError: Server error '503 Service Unavailable' for url 'https://simhours.10academy.org/api/mcp/relay'
+For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503
+2026-12-19 14:47:48,209 INFO httpx: HTTP Request: POST https://simhours.10academy.org/api/mcp/relay "HTTP/1.1 503 Service Unavailable"
+2026-12-19 14:47:48,210 ERROR harness.relay: poll loop error; retrying in 2s
+Traceback (most recent call last):
+  File "/home/ikram-alkadir/projects/trp2-week2-harness/src/harness/relay.py", line 223, in _poll_loop
+    res = self.mcp.tool("endpoint_inbox_next", {"wait_s": self.wait_s})
+  File "/home/ikram-alkadir/projects/trp2-week2-harness/src/harness/relay.py", line 88, in tool
+    out = self._rpc("tools/call", {"name": name, "arguments": args}) or {}
+          ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ikram-alkadir/projects/trp2-week2-harness/src/harness/relay.py", line 64, in _rpc
+    r.raise_for_status()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/home/ikram-alkadir/projects/trp2-week2-harness/.venv/lib/python3.13/site-packages/httpx/_models.py", line 829, in raise_for_status
+    raise HTTPStatusError(message, request=request, response=self)
+httpx.HTTPStatusError: Server error '503 Service Unavailable' for url 'https://simhours.10academy.org/api/mcp/relay'
+For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503
+2026-12-19 14:48:09,912 INFO httpx: HTTP Request: POST https://simhours.10academy.org/api/mcp/relay "HTTP/1.1 200 OK"
+2026-12-19 14:48:18,819 INFO httpx: HTTP Request: POST https://simhours.10academy.org/api/mcp/relay "HTTP/1.1 200 OK"

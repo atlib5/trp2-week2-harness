@@ -186,3 +186,27 @@ def test_request_deadline_caps_retry_time():
         with pytest.raises(WorldError):
             w.helpdesk_get_ticket("T1")
     assert time.monotonic() - t0 < 2.0
+
+
+def test_a_502_from_the_relay_is_a_calm_warning_and_polling_continues(tmp_path):
+    import httpx
+    from harness.db import init_db, open_db
+    from harness.deployer import Deployer
+    from harness.relay import Dispatcher, RelayMcp, RelayWorker
+    from harness.storage import Storage
+    seq = iter([httpx.Response(502), httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": {"item": None}}})])
+    c = open_db(tmp_path / "x.db"); init_db(c); st = Storage(c)
+    mcp = RelayMcp("https://x/relay", "k", httpx.Client(transport=httpx.MockTransport(lambda r: next(seq))))
+    w = RelayWorker(mcp, Dispatcher(st, Deployer(st), None, "x"))
+    w._stop.wait = lambda s: None                        # no real sleeping in the test
+    calls = {"n": 0}
+    real = mcp.tool
+
+    def tool(name, args):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            w._stop.set()
+        return real(name, args)
+    mcp.tool = tool
+    w._poll_loop()                                        # must not raise
+    assert calls["n"] >= 2

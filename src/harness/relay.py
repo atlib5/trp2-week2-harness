@@ -206,7 +206,7 @@ class RelayWorker:
             reply = {"message_id": mid,
                      "error": {"code": "handler_error", "message": str(e)[:200]}}
         # A lost reply means a lost delivery, so retry the reply a few times.
-        for attempt in range(1, 4):
+        for attempt in range(1, 9):
             try:
                 status = self.mcp.tool("endpoint_reply", reply)
                 log.info("replied %s kind=%s tool=%s -> %s", mid, item.get("kind"),
@@ -214,13 +214,14 @@ class RelayWorker:
                 return
             except Exception:
                 log.warning("endpoint_reply attempt %d failed for %s", attempt, mid)
-                self._stop.wait(0.5 * attempt)
+                self._stop.wait(min(0.5 * 2 ** (attempt - 1), 8))
         log.error("endpoint_reply gave up for %s", mid)
 
     def _poll_loop(self) -> None:
         while not self._stop.is_set():
             try:
                 res = self.mcp.tool("endpoint_inbox_next", {"wait_s": self.wait_s})
+                self._bad_polls = 0
                 item = res.get("item") if isinstance(res, dict) else None
                 if not item:
                     continue
@@ -236,6 +237,14 @@ class RelayWorker:
                 self.pool.submit(self._process, item)
             except httpx.TimeoutException:
                 log.debug("long-poll timed out; polling again")
+            except httpx.HTTPStatusError as e:
+                # The relay itself is failing (502/503...): not our bug. Back off and keep polling.
+                bad = getattr(self, "_bad_polls", 0) + 1
+                self._bad_polls = bad
+                wait = min(2 ** min(bad, 4), 15)
+                log.warning("relay answered HTTP %s (platform side); polling again in %ss",
+                            e.response.status_code, wait)
+                self._stop.wait(wait)
             except httpx.TransportError as e:
                 # The relay sometimes closes an idle long-poll; just poll again.
                 log.warning("relay closed the connection (%s); polling again",

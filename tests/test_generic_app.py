@@ -48,13 +48,13 @@ class Script:
         return self.actions.pop(0)
 
 
-def desk(tmp_path, actions, threshold=25000, world=None, db="d.db"):
+def desk(tmp_path, actions, threshold=25000, world=None, db="d.db", prefetch=False):
     c = open_db(tmp_path / db); init_db(c)
     w = world or World()
     mold = {"rules": [{"id": "R1", "text": "refund within 30 days"}],
             "parameters": {"approval_threshold_cents": threshold, "approval_channel": "refund-approvals"}}
     llm = Script(actions)
-    return GenericDesk(w, llm, Storage(c), mold, "p"), w, llm
+    return GenericDesk(w, llm, Storage(c), mold, "p", prefetch=prefetch), w, llm
 
 
 def call(tool, **args):
@@ -292,3 +292,98 @@ def test_batched_steps_replay_without_the_model_or_the_world(tmp_path):
     n_calls, n_seen = len(w.calls), len(llm.seen)
     again = d.handle("r9", "ticket.created", "2026-12-14T13:00:00Z", {"ticket_id": "TK-1"})
     assert again == first and len(w.calls) == n_calls and len(llm.seen) == n_seen
+
+
+# ---------------- a timeout pauses the delivery; it is not a failed answer ----------------
+
+def test_a_world_timeout_pauses_the_event_and_the_retry_can_repeat_the_same_read(tmp_path):
+    class Slow(World):
+        def __init__(self):
+            super().__init__(); self.slow = True
+
+        def call_tool(self, name, args):
+            if name == "helpdesk_get_ticket" and self.slow:
+                self.slow = False
+                raise WorldError("helpdesk_get_ticket: gave up after 1 attempts: The read operation timed out")
+            return super().call_tool(name, args)
+
+        def _is_transient_error(self, text):
+            from harness.world_client import WorldClient
+            return WorldClient._is_transient_error(text)
+    d, w, llm = desk(tmp_path, [call("helpdesk_get_ticket", ticket_id="TK-1"),
+                                call("helpdesk_get_ticket", ticket_id="TK-1"), FIN], world=Slow())
+    with pytest.raises(WorldError):
+        d.handle(*EV)                                    # paused: the front door will answer deferred and retry
+    out = d.handle(*EV)                                   # the retry: the same read is NOT refused as a duplicate
+    assert out["status"] == "handled"
+    assert len([c for c in w.calls if c[0] == "helpdesk_get_ticket"]) == 1
+
+
+def test_timeouts_count_as_transient_errors():
+    from harness.world_client import WorldClient
+    for msg in ("x: gave up after 1 attempts: The read operation timed out", "HTTP 503", "connection reset by peer"):
+        assert WorldClient._is_transient_error(msg)
+    assert not WorldClient._is_transient_error("payments_refund: invalid_args: check arguments")
+
+
+# ---------------- prefetch: routine reads are code, not model calls ----------------
+
+PF_TOOLS = TOOLS + [{"name": "orders_get", "description": "order", "inputSchema": {"properties": {"order_id": {"type": "string"}}, "required": ["order_id"]}},
+                    {"name": "policy_read", "description": "page", "inputSchema": {"properties": {"page_id": {"type": "string"}}, "required": ["page_id"]}}]
+
+
+class PfWorld(World):
+    def tools_list(self, token):
+        return PF_TOOLS
+
+    def call_tool(self, name, args):
+        if name == "orders_get":
+            self.calls.append((name, args))
+            return {"order_id": args["order_id"], "paid": 5000}
+        return super().call_tool(name, args)
+
+
+PF_EV = ("r1", "ticket.created", "2026-12-14T13:00:00Z", {"ticket_id": "TK-1", "order_id": "O1"})
+
+
+def test_prefetch_reads_what_the_event_identifies_and_shows_it_to_the_model_first(tmp_path):
+    d, w, llm = desk(tmp_path, [{"action": "finish", "status": "handled", "summary": "ok"}], world=PfWorld(), prefetch=True)
+    d.handle(*PF_EV)
+    reads = sorted(n for n, _ in w.calls)
+    assert reads == ["helpdesk_get_ticket", "orders_get"]          # the two reads the payload supports;
+    assert not any(n in ("helpdesk_reply", "payments_refund", "policy_read") for n, _ in w.calls)  # no writes, no unrelated reads
+    assert len(llm.seen) == 1                                       # ONE model call; it already had the data
+    assert '"paid":5000' in llm.seen[0][1] and "prefetched by the system" in llm.seen[0][1]
+
+
+def test_prefetch_lets_the_model_act_in_one_turn(tmp_path):
+    batch = {"actions": [{**call("payments_refund", order_id="O1", amount=5000)},
+                         call("helpdesk_reply", ticket_id="TK-1", text="Refunded."),
+                         {"action": "finish", "status": "handled", "summary": "refunded and told"}]}
+    d, w, llm = desk(tmp_path, [batch], world=PfWorld(), prefetch=True)
+    out = d.handle(*PF_EV)
+    assert out["status"] == "handled" and len(llm.seen) == 1       # read + decide + act = 1 model call
+    assert [r["amount"] for r in writes(w, "payments_refund")] == [5000]
+
+
+def test_a_failed_prefetch_is_skipped_and_the_model_can_still_ask_for_it(tmp_path):
+    class Flaky(PfWorld):
+        boom = True
+
+        def call_tool(self, name, args):
+            if name == "orders_get" and Flaky.boom:
+                Flaky.boom = False
+                raise WorldError("orders_get: gave up after 1 attempts: The read operation timed out")
+            return super().call_tool(name, args)
+    d, w, llm = desk(tmp_path, [call("orders_get", order_id="O1"), FIN], world=Flaky(), prefetch=True)
+    out = d.handle(*PF_EV)
+    assert out["status"] == "handled"
+    assert [n for n, _ in w.calls].count("orders_get") == 1          # the model's own call succeeded
+
+
+def test_a_retry_replays_the_prefetch_instead_of_reading_again(tmp_path):
+    d, w, llm = desk(tmp_path, [{"action": "finish", "status": "handled", "summary": "ok"}], world=PfWorld(), prefetch=True)
+    d.handle(*PF_EV)
+    n = len(w.calls)
+    d.handle("r2", *PF_EV[1:])
+    assert len(w.calls) == n

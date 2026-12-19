@@ -118,7 +118,8 @@ def plan_questions(llm: LLM | None, brief: str, personas: list[dict], limit: int
             planned = [(q["persona_id"], q["question"].strip()[:480]) for q in items or []
                        if isinstance(q, dict) and q.get("persona_id") in ids and q.get("question")]
             if planned:
-                return _dedupe(suggested + planned)[:limit]
+                bank = [(p["id"], q) for p in personas for q in QUESTION_BANK]
+                return _dedupe(suggested + planned + bank)[:limit]
             log.warning("model planned no usable questions; using the question bank")
         except Exception as e:
             log.warning("question planning failed (%s); using the question bank", e)
@@ -133,7 +134,7 @@ def _ask_all(world, storage: Storage, order_id: str, pairs: list[tuple[str, str]
              log_rows: list[dict]) -> None:
     last: dict[str, tuple[str, int]] = {}      # person -> (last answer, how many times in a row)
     for pid, q in pairs:
-        if last.get(pid, ("", 0))[1] >= 3:
+        if last.get(pid, ("", 0))[1] >= 6:
             continue                            # this person keeps giving the same answer: stop asking
         try:
             ans = _text_of(world.ask_person(pid, q))
@@ -169,7 +170,7 @@ def _fallback_mold(product_id: str, brief: str, qa: list[dict]) -> dict:
 
 
 def discover(world, storage: Storage, llm: LLM | None, *, order_id: str, product_id: str,
-             request_text: str = "", max_questions: int = 60, follow_ups: int = 10) -> dict:
+             request_text: str = "", max_questions: int = 120, follow_ups: int = 12) -> dict:
     view = world.view()
     personas = _personas(view)
     if not personas:

@@ -115,7 +115,9 @@ class WorldClient:
     @staticmethod
     def _is_transient_error(err: Any) -> bool:
         text = str(err).lower()
-        return any(k in text for k in ("503", "502", "504", "unavailable", "temporar", "overloaded"))
+        return any(k in text for k in ("503", "502", "504", "unavailable", "temporar", "overloaded",
+                                       "timed out", "timeout", "gave up after", "connection reset",
+                                       "connection refused", "remote protocol"))
 
     # ---------- recording (to learn the REAL world's shapes) ----------
 
